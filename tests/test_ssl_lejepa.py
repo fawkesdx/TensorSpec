@@ -32,3 +32,59 @@ def test_lejepa_loss_matches_two_global_view_formula_and_grads_both_sides():
     assert z1b.grad is not None and z2b.grad is not None
     assert float(z1b.grad.abs().sum()) > 0.0
     assert float(z2b.grad.abs().sum()) > 0.0
+
+
+import numpy as np
+
+from tensorspec.core.ml.ssl.lejepa import FrameIndex, crop_pair, good_view_pairs
+
+
+def _frames():
+    frames = []
+    for y, x in ((0, 0), (0, 1)):
+        for defl in range(4):
+            frames.append(FrameIndex("00742", y, x, defl))
+    return frames
+
+
+def test_good_view_pairs_skip_defl_zero_and_held_out():
+    frames = _frames()
+    rng = np.random.default_rng(0)
+    pairs = good_view_pairs(frames, held_out_defl=3, drop_defl=0, rng=rng)
+    assert pairs
+    assert pairs == good_view_pairs(
+        frames, held_out_defl=3, drop_defl=0, rng=np.random.default_rng(0)
+    )
+    for i, j in pairs:
+        a, b = frames[i], frames[j]
+        assert (a.source_id, a.y, a.x) == (b.source_id, b.y, b.x)
+        assert a.defl != b.defl
+        assert a.defl in (1, 2) and b.defl in (1, 2)
+    try:
+        good_view_pairs(frames, held_out_defl=0, drop_defl=0, rng=rng)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("held_out_defl equal to drop_defl must raise")
+
+
+def test_crop_pair_is_two_windows():
+    rng = np.random.default_rng(1)
+    image = np.arange(64, dtype=np.float32).reshape(8, 8)
+    a, b = crop_pair(image, 3, rng)
+    assert a.shape == (3, 3) and b.shape == (3, 3)
+
+    def is_window(crop):
+        for y in range(6):
+            for x in range(6):
+                if np.array_equal(crop, image[y : y + 3, x : x + 3]):
+                    return True
+        return False
+
+    assert is_window(a) and is_window(b)
+    try:
+        crop_pair(image, 9, rng)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("crop larger than the image must raise")

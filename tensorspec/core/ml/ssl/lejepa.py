@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
+import numpy as np
 import torch
 
 
@@ -44,3 +47,61 @@ def lejepa_loss(
         sigreg(z1, global_step, num_slices) + sigreg(z2, global_step, num_slices)
     )
     return (1.0 - lambd) * pred + lambd * reg
+
+
+@dataclass(frozen=True)
+class FrameIndex:
+    source_id: str
+    y: int
+    x: int
+    defl: int
+
+
+def good_view_pairs(
+    frames,
+    *,
+    held_out_defl: int,
+    drop_defl: int = 0,
+    rng: np.random.Generator,
+    pairs_per_point: int = 1,
+) -> list[tuple[int, int]]:
+    """Two distinct deflector slices of one (source, y, x)."""
+    if int(held_out_defl) == int(drop_defl):
+        raise ValueError("held_out_defl and drop_defl must differ")
+    if pairs_per_point < 1:
+        raise ValueError("pairs_per_point must be >= 1")
+    groups: dict[tuple[str, int, int], list[int]] = {}
+    for index, frame in enumerate(frames):
+        if frame.defl in (int(held_out_defl), int(drop_defl)):
+            continue
+        key = (frame.source_id, int(frame.y), int(frame.x))
+        groups.setdefault(key, []).append(index)
+    pairs: list[tuple[int, int]] = []
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        pool = np.asarray(members, dtype=np.int64)
+        for _ in range(pairs_per_point):
+            picked = rng.choice(pool, size=2, replace=False)
+            pairs.append((int(picked[0]), int(picked[1])))
+    return pairs
+
+
+def crop_pair(
+    image: np.ndarray, crop: int, rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray]:
+    """Two independent crops of one 2D frame. Bad-view control."""
+    arr = np.asarray(image)
+    if arr.ndim != 2:
+        raise ValueError("image must be (H, W)")
+    height, width = arr.shape
+    crop = int(crop)
+    if crop < 1 or crop > height or crop > width:
+        raise ValueError("crop exceeds image")
+
+    def one() -> np.ndarray:
+        y = int(rng.integers(0, height - crop + 1))
+        x = int(rng.integers(0, width - crop + 1))
+        return arr[y : y + crop, x : x + crop].copy()
+
+    return one(), one()
