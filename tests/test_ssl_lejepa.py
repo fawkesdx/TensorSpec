@@ -88,3 +88,60 @@ def test_crop_pair_is_two_windows():
         pass
     else:
         raise AssertionError("crop larger than the image must raise")
+
+
+from sklearn.cluster import KMeans
+from sklearn.metrics import adjusted_rand_score
+
+
+def _plant():
+    rng = np.random.default_rng(0)
+    n_xy, n_defl, n_domain = 64, 5, 4
+    domain = rng.integers(0, n_domain, size=n_xy)
+    coeff = np.array([0.2, -1.0, 0.0, 1.0, 1.7], dtype=np.float32)
+    feats = np.zeros((n_xy, n_defl, n_domain + 1), dtype=np.float32)
+    for i in range(n_xy):
+        feats[i, :, domain[i]] = 1.0
+        feats[i, :, n_domain] = coeff * 5.0
+    return torch.from_numpy(feats), domain
+
+
+def _fit(pair_fn):
+    torch.manual_seed(0)
+    feats, domain = _plant()
+    layer = torch.nn.Linear(5, 4, bias=False)
+    opt = torch.optim.AdamW(layer.parameters(), lr=0.05)
+    train_defls = (1, 2, 3)
+    for step in range(400):
+        z1, z2 = pair_fn(layer, feats, train_defls, step)
+        loss = lejepa_loss(z1, z2, step, lambd=0.05, num_slices=32)
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        opt.step()
+    return layer, feats, domain
+
+
+def _good_pair(layer, feats, train_defls, step):
+    a = train_defls[step % 3]
+    b = train_defls[(step + 1) % 3]
+    return layer(feats[:, a]), layer(feats[:, b])
+
+
+def _bad_pair(layer, feats, train_defls, step):
+    base = feats[:, train_defls[step % 3]]
+    noise = 0.01 * torch.randn_like(base)
+    return layer(base + noise), layer(base - noise)
+
+
+def test_good_views_drop_the_cut_and_keep_the_held_out_domain():
+    good, feats, domain = _fit(_good_pair)
+    bad, _, _ = _fit(_bad_pair)
+    with torch.no_grad():
+        good_cut = float(good.weight[:, 4:].norm())
+        good_dom = float(good.weight[:, :4].norm())
+        bad_cut = float(bad.weight[:, 4:].norm())
+        held = good(feats[:, 4]).numpy()
+    assert good_cut < 0.1 * good_dom
+    assert bad_cut > good_cut
+    labels = KMeans(n_clusters=4, n_init=10, random_state=0).fit_predict(held)
+    assert adjusted_rand_score(domain, labels) >= 0.9
