@@ -43,7 +43,13 @@ tensorspec/
 │   │   ├── chinook_tb.py     # Tight Binding & Slater-Koster math engine
 │   │   ├── qe_generator.py   # Quantum Espresso & Wannier90 input file generator (scf/relax/nscf/bands/projwfc/pp)
 │   │   ├── qe_options.py     # 2D cutoff, DFT+U (HUBBARD card), gate doping, UPF helpers (labels, z_valence, cutoff hints)
+│   │   ├── qe_bands_io.py    # bands.x / projwfc.x / atomic_proj.xml / scf.out parsers + fat-band grouping (no Qt)
+│   │   ├── sync_after_relax.py  # regenerate inputs from the relaxed CIF (run inside the pipeline script)
 │   │   └── data/pseudo_hints.json  # cutoff hints for UPFs without an in-file hint
+│   ├── compute/              # Remote / local runner plumbing (no Qt)
+│   │   ├── qe_pipeline.py    # Restartable QE run-script builder (relax/scf/bands/projwfc/pp/wannier stages)
+│   │   ├── cluster_paths.py  # Cluster path templates + fetch filters
+│   │   └── ssh_manager.py / job_dispatcher.py / remote_worker.py / cluster_live_monitor.py  # remote runner
 │   ├── arpes_engine.py       # MAIN ROUTER: Routes calculation to three_step.py or one_step/
 │   ├── arpes/                # Nested folder for separated physics engines
 │   │   ├── __init__.py
@@ -79,6 +85,7 @@ tensorspec/
 │   │   ├── matplotlib_engine.py # Safe CPU rendering for 1D lines & static 2D maps (+ draw_cut_with_tracks / draw_line_fit)
 │   │   ├── pyvista_engine.py    # Fast GPU rendering for 3D crystal structures & volumes
 │   │   ├── pyqtgraph_engine.py  # High-speed real-time 2D image rendering (optional)
+│   │   ├── qe_bands_matplotlib.py      # Ab-initio band plot (fat bands, spin-z, high-symmetry ticks)
 │   │   ├── raman_matplotlib_engine.py  # Raman figure style + shared map helpers
 │   │   └── raman_views/         # One renderer module per Raman tab
 │   ├── viewers/               # Reusable Qt widgets for suites to embed (where present)

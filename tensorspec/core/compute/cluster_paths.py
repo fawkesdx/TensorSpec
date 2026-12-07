@@ -203,6 +203,12 @@ _ARPES_FETCH_EXACT = frozenset({
     "relaxed_structure.cif",
     "structure_template.cif",
     "tensorspec_relax_meta.json",
+    # ab-initio band chain (projections gzipped by the run script) + work function
+    "atomic_proj.xml",
+    "atomic_proj.xml.gz",
+    "projwfc.out.gz",
+    "avg.dat",
+    "average.out",
 })
 _ARPES_FETCH_SUFFIXES = (
     "_hr.dat",
@@ -213,6 +219,8 @@ _ARPES_FETCH_SUFFIXES = (
     ".xyz",
     ".gnu",
     ".kpt",
+    "_bands.dat",
+    "_bands.dat.3",
 )
 _ARPES_FETCH_SKIP_SUFFIXES = (".mmn", ".amn", ".eig", ".chk", ".wfc", ".save")
 

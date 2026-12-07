@@ -6,6 +6,7 @@ import sys
 import stat as statmod
 from pathlib import Path
 from PySide6.QtCore import QThread, Signal
+import numpy as np
 from PySide6.QtWidgets import (QWidget, QFormLayout, QGroupBox, QComboBox, 
                                QSpinBox, QDoubleSpinBox, QHBoxLayout, QLineEdit, QPushButton, 
                                QMessageBox, QPlainTextEdit, QVBoxLayout, QCheckBox, QLabel,
@@ -34,6 +35,12 @@ from tensorspec.core.dft.magnetic_spec import (
     collinear_spec,
 )
 from tensorspec.core.compute import cluster_paths as cp
+from tensorspec.core.compute.qe_pipeline import (
+    PipelineCommands,
+    PipelineStages,
+    build_qe_pipeline_script,
+)
+from tensorspec.core.dft.qe_bands_io import group_weights, load_qe_band_run, magnetization_summary
 from tensorspec.core.workspace import global_workspace
 from tensorspec.gui.services.sshproxy_auth import refresh_sshproxy_login
 from tensorspec.gui.services.host_key_prompt import ensure_host_key_trusted
@@ -259,7 +266,29 @@ class QERunnerThread(QThread):
             self.finished_signal.emit(False, f"An error occurred: {str(e)}")
 
 
+class QEBandLoadThread(QThread):
+    """Parse a finished bands.x / projwfc.x run (atomic_proj.xml can be GBs) off the GUI thread."""
+
+    progress = Signal(int, int)
+    finished_signal = Signal(bool, object)
+
+    def __init__(self, out_dir, prefix):
+        super().__init__()
+        self.out_dir = out_dir
+        self.prefix = prefix
+
+    def run(self):
+        try:
+            run = load_qe_band_run(self.out_dir, self.prefix, progress=lambda i, n: self.progress.emit(i, n))
+            self.finished_signal.emit(True, run)
+        except Exception as exc:  # noqa: BLE001
+            self.finished_signal.emit(False, str(exc))
+
+
 class QEGeneratorPanel(QWidget):
+    #: emitted with a dict {run, fat, spin, node_pos, node_labels, title} after a band run was parsed
+    bands_run_loaded = Signal(dict)
+
     def __init__(self, engine_reference, parent=None):
         super().__init__(parent)
         self.engine = engine_reference  
@@ -337,6 +366,56 @@ class QEGeneratorPanel(QWidget):
             "Maximally Localized (WannierTools)"
         ])
         qe_form.addRow("Wannier Mode:", self.combo_wannier_mode)
+        self.chk_wannier_stage = QCheckBox("Run Wannier90 stages (nscf → pw2wannier90 → wannier90)")
+        self.chk_wannier_stage.setChecked(True)
+        qe_form.addRow("Wannier stages:", self.chk_wannier_stage)
+
+        # --- Ab-initio band structure: bands -> bands.x -> projwfc.x (independent of Wannier) ---
+        bands_host = QWidget()
+        bands_layout = QFormLayout(bands_host)
+        bands_layout.setContentsMargins(0, 0, 0, 0)
+        self.chk_bands_stage = QCheckBox("bands → bands.x → projwfc.x on the k-path")
+        self.chk_bands_stage.setChecked(False)
+        self.chk_bands_stage.setToolTip(
+            "Adds calculation='bands' (K_POINTS crystal_b), bands.x (filband, lsym=.false.)\n"
+            "and projwfc.x (filproj; atomic_proj.xml kept and gzipped) to the run script."
+        )
+        bands_layout.addRow(self.chk_bands_stage)
+        self.combo_bands_kpath = QComboBox()
+        self.combo_bands_kpath.addItem("Auto-detect (pymatgen, 2D-aware)", "auto")
+        self.combo_bands_kpath.addItem("Custom (coords ; labels)", "custom")
+        bands_layout.addRow("k-path:", self.combo_bands_kpath)
+        self.line_bands_kcoords = QLineEdit("0,0.5,0; 0,0,0; 0.5,0,0")
+        self.line_bands_klabels = QLineEdit("Y; G; X")
+        bands_layout.addRow("Custom coords (frac):", self.line_bands_kcoords)
+        bands_layout.addRow("Custom labels:", self.line_bands_klabels)
+        self.spin_bands_npts = QSpinBox()
+        self.spin_bands_npts.setRange(2, 1000)
+        self.spin_bands_npts.setValue(60)
+        bands_layout.addRow("Points / segment:", self.spin_bands_npts)
+        self.chk_bands_lsigma = QCheckBox("bands.x lsigma(3): spin-z per band (noncollinear)")
+        bands_layout.addRow(self.chk_bands_lsigma)
+        plot_row = QHBoxLayout()
+        self.combo_fatband = QComboBox()
+        self.combo_fatband.addItem("plain lines", "none")
+        self.combo_fatband.addItem("fat bands: element", "element")
+        self.combo_fatband.addItem("fat bands: l (s/p/d)", "l")
+        self.combo_fatband.addItem("fat bands: atom", "atom")
+        self.combo_fatband.addItem("fat bands: layer (median z)", "layer")
+        plot_row.addWidget(self.combo_fatband)
+        self.chk_plot_spin = QCheckBox("spin-z colour")
+        plot_row.addWidget(self.chk_plot_spin)
+        self.btn_plot_bands = QPushButton("📊 Plot ab-initio bands")
+        self.btn_plot_bands.setToolTip(
+            "Parse <prefix>_bands.dat.gnu, scf.out (E_F, magnetization), projwfc.out and\n"
+            "atomic_proj.xml(.gz) from the output directory and draw E - E_F on the canvas."
+        )
+        self.btn_plot_bands.clicked.connect(self.plot_ab_initio_bands)
+        plot_row.addWidget(self.btn_plot_bands)
+        bands_layout.addRow("Plot:", plot_row)
+        qe_form.addRow("Ab-initio bands:", bands_host)
+        self.combo_bands_kpath.currentIndexChanged.connect(self._sync_bands_ui)
+        self.chk_bands_stage.toggled.connect(self._sync_bands_ui)
 
         kmesh_layout = QHBoxLayout()
         self.spin_kx = QSpinBox(); self.spin_kx.setRange(1, 20); self.spin_kx.setValue(6)
@@ -517,6 +596,14 @@ class QEGeneratorPanel(QWidget):
 
         self.line_pw2wan_cmd = QLineEdit("pw2wannier90.x")
         qe_form.addRow("pw2wan.x Command:", self.line_pw2wan_cmd)
+        post_row = QHBoxLayout()
+        self.line_bandsx_cmd = QLineEdit("bands.x")
+        self.line_projwfc_cmd = QLineEdit("projwfc.x")
+        self.line_pp_cmd = QLineEdit("pp.x")
+        self.line_average_cmd = QLineEdit("average.x")
+        for w in (self.line_bandsx_cmd, self.line_projwfc_cmd, self.line_pp_cmd, self.line_average_cmd):
+            post_row.addWidget(w)
+        qe_form.addRow("Post-processing:", post_row)
 
         self.btn_gen_qe = QPushButton("📄 Generate Input Files")
         self.btn_gen_qe.setStyleSheet("background-color: #e0a800; color: black; font-weight: bold;")
@@ -600,6 +687,7 @@ class QEGeneratorPanel(QWidget):
         self._update_push_relaxed_button()
         self._rebuild_mag_table()
         self._sync_gate_ui()
+        self._sync_bands_ui()
 
     def _magnetic_mode(self) -> str:
         return self.combo_magnetic.currentData() or "off"
@@ -1101,6 +1189,35 @@ class QEGeneratorPanel(QWidget):
         with open(meta_path, "w", encoding="utf-8") as f:
             json.dump(meta, f, indent=2)
 
+    def _sync_bands_ui(self, *_args) -> None:
+        on = self.chk_bands_stage.isChecked()
+        custom = self.combo_bands_kpath.currentData() == "custom"
+        for w in (self.combo_bands_kpath, self.spin_bands_npts, self.chk_bands_lsigma):
+            w.setEnabled(on)
+        self.line_bands_kcoords.setEnabled(on and custom)
+        self.line_bands_klabels.setEnabled(on and custom)
+
+    def _bands_kpath(self) -> tuple[list, list]:
+        """Fractional k-path nodes + labels for bands.in (QE crystal_b)."""
+        if self.combo_bands_kpath.currentData() == "custom":
+            pts, labels = self.engine.get_custom_kpath(
+                self.line_bands_kcoords.text(), self.line_bands_klabels.text()
+            )
+        else:
+            pts, labels = self.engine.get_auto_kpath()
+        pts = [[float(v) for v in p] for p in np.asarray(pts, dtype=float)]
+        labels = [str(l).replace("$\\Gamma$", "G").replace("$", "") for l in labels]
+        return pts, labels
+
+    def _pipeline_stages(self, relax_enabled: bool) -> PipelineStages:
+        return PipelineStages(
+            relax=relax_enabled,
+            scf=True,
+            bands=self.chk_bands_stage.isChecked(),
+            wannier=self.chk_wannier_stage.isChecked(),
+            workfunction=getattr(self, "chk_wf_stage", None) is not None and self.chk_wf_stage.isChecked(),
+        )
+
     def _build_pipeline_script(
         self,
         *,
@@ -1117,88 +1234,128 @@ class QEGeneratorPanel(QWidget):
         cuda_devices: str,
         relax_enabled: bool,
         windows: bool = False,
+        stages: PipelineStages | None = None,
     ) -> str:
-        if windows:
-            sync_cmd = (
-                "& $env:PYTHON -m tensorspec.core.dft.sync_after_relax "
-                "--out-dir . --template-cif structure_template.cif"
-            )
-        else:
-            sync_cmd = (
-                '"$PYTHON" -m tensorspec.core.dft.sync_after_relax '
-                "--out-dir . --template-cif structure_template.cif"
-            )
-        if windows:
-            _, py_ps = pipeline_python_env(None)
-            hse_block = (
-                "# ==================================================================\n"
-                "# ADVANCED: HSE HYBRID FUNCTIONAL SWITCH\n"
-                "# By default, this script runs a standard PBE calculation.\n"
-                "# To run HSE, remove the '#' from the two replacement commands below.\n"
-                "# ==================================================================\n"
-                f"# (Get-Content scf.in) -replace '&SYSTEM', \"&SYSTEM`n    input_dft = 'hse',`n    nqx1 = {kmesh[0]}, nqx2 = {kmesh[1]}, nqx3 = {kmesh[2]},\" | Set-Content scf.in\n"
-                f"# (Get-Content nscf.in) -replace '&SYSTEM', \"&SYSTEM`n    input_dft = 'hse',`n    nqx1 = {kmesh[0]}, nqx2 = {kmesh[1]}, nqx3 = {kmesh[2]},\" | Set-Content nscf.in\n\n"
-            )
-            gpu_line = (
-                f"$env:CUDA_VISIBLE_DEVICES='{cuda_devices}'\n" if use_gpu else ""
-            )
-            relax_block = ""
-            if relax_enabled:
-                relax_block = (
-                    "Write-Host '=== RELAX ==='\n"
-                    f"{pw_mpi_cmd}{pw_exec} -in relax.in | Tee-Object -FilePath relax.out\n"
-                    f"{sync_cmd}\n"
-                    "Write-Host '=== SCF ==='\n"
-                )
-            return (
-                "$env:OMP_NUM_THREADS=1\n"
-                + py_ps
-                + gpu_line
-                + "\n"
-                + hse_block
-                + "New-Item -ItemType Directory -Force -Path out, tmp | Out-Null\n"
-                + "$env:TMPDIR = Join-Path (Get-Location) 'tmp'\n"
-                + "# Edit this script to run specific parts of the pipeline\n"
-                + relax_block
-                + f"{pw_mpi_cmd}{pw_exec} -in scf.in | Tee-Object -FilePath scf.out\n"
-                + f"{pw_mpi_cmd}{pw_exec} -in nscf.in | Tee-Object -FilePath nscf.out\n"
-                + f"{wan_exec} -pp wannier90\n"
-                + f"{wan_mpi_cmd}{pw2wan_exec} -in pw2wan.in | Tee-Object -FilePath pw2wan.out\n"
-                + f"{wan_exec} wannier90\n"
-            )
+        """Run script text; the stage logic lives in core/compute/qe_pipeline.py."""
+        _, py_ps = pipeline_python_env(None)
+        cmds = PipelineCommands(
+            pw_mpi_cmd=pw_mpi_cmd,
+            pw_exec=pw_exec,
+            wan_mpi_cmd=wan_mpi_cmd,
+            wan_exec=wan_exec,
+            pw2wan_exec=pw2wan_exec,
+            bandsx_exec=self.line_bandsx_cmd.text().strip() or "bands.x",
+            projwfc_exec=self.line_projwfc_cmd.text().strip() or "projwfc.x",
+            pp_exec=self.line_pp_cmd.text().strip() or "pp.x",
+            average_exec=self.line_average_cmd.text().strip() or "average.x",
+            post_mpi_cmd=wan_mpi_cmd,
+            pw_ranks=pw_ranks,
+            wan_ranks=wan_ranks,
+            prefix="tensorspec_run",
+            extra_env={"ps": py_ps},
+        )
+        stages = stages or self._pipeline_stages(relax_enabled)
+        return build_qe_pipeline_script(
+            kmesh=kmesh,
+            cmds=cmds,
+            stages=stages,
+            env_header=env_header,
+            cuda_devices=cuda_devices,
+            use_gpu=use_gpu,
+            windows=windows,
+        )
 
-        hse_block = (
-            "# ==================================================================\n"
-            "# ADVANCED: HSE HYBRID FUNCTIONAL SWITCH\n"
-            "# By default, this script runs a standard PBE calculation.\n"
-            "# To run HSE, just uncomment (remove the '#') from the python command below.\n"
-            "# ==================================================================\n"
-            f"# python -c \"for f in ['scf.in','nscf.in']: d=open(f).read(); open(f,'w').write(d.replace('&SYSTEM','&SYSTEM\\n    input_dft=\\'hse\\',\\n    nqx1={kmesh[0]}, nqx2={kmesh[1]}, nqx3={kmesh[2]},'))\"\n\n"
+    # ------------------------------------------------------------------ ab-initio bands
+    def plot_ab_initio_bands(self):
+        out_dir = self.line_outdir.text().strip() or "./qe_workspace"
+        if not os.path.isdir(out_dir):
+            QMessageBox.warning(self, "Output directory", f"{out_dir} does not exist. Run or fetch first.")
+            return
+        self.btn_plot_bands.setEnabled(False)
+        self._bands_progress = QProgressDialog("Reading band run (atomic_proj.xml may be large)…", None, 0, 0, self)
+        self._bands_progress.setWindowTitle("Ab-initio bands")
+        self._bands_progress.setMinimumDuration(0)
+        self._bands_progress.setCancelButton(None)
+        self._bands_progress.show()
+        self._bands_thread = QEBandLoadThread(out_dir, "tensorspec_run")
+        self._bands_thread.progress.connect(self._on_bands_progress)
+        self._bands_thread.finished_signal.connect(self._on_bands_loaded)
+        self._bands_thread.start()
+
+    def _on_bands_progress(self, i, n):
+        if getattr(self, "_bands_progress", None):
+            self._bands_progress.setMaximum(max(n, 1))
+            self._bands_progress.setValue(i)
+        QApplication.processEvents()
+
+    def _on_bands_loaded(self, ok, payload):
+        self.btn_plot_bands.setEnabled(True)
+        if getattr(self, "_bands_progress", None):
+            self._bands_progress.close()
+            self._bands_progress = None
+        if not ok:
+            QMessageBox.critical(self, "Ab-initio bands", f"Could not read the band run:\n{payload}")
+            return
+        run = payload
+        fat = None
+        mode = self.combo_fatband.currentData()
+        if mode != "none":
+            if run.get("weights") is None or not run.get("states"):
+                QMessageBox.information(
+                    self, "Fat bands",
+                    "No projwfc output (projwfc.out + atomic_proj.xml) found; drawing plain bands.",
+                )
+            else:
+                z = None
+                if mode == "layer":
+                    struct = self.engine.crystal_structure
+                    if struct is None or len(struct) != max(s["atom"] for s in run["states"]):
+                        QMessageBox.warning(self, "Fat bands", "Layer grouping needs the run's structure loaded in the engine.")
+                        mode = "atom"
+                    else:
+                        z = [float(site.frac_coords[2]) for site in struct]
+                fat = group_weights(run["weights"], run["states"], mode, z_frac=z)
+        node_pos, node_labels = self._band_nodes(run)
+        self.bands_run_loaded.emit(
+            {
+                "run": run,
+                "fat": fat,
+                "spin": self.chk_plot_spin.isChecked(),
+                "node_pos": node_pos,
+                "node_labels": node_labels,
+                "title": f"QE bands ({os.path.basename(os.path.normpath(self.line_outdir.text().strip() or 'qe_workspace'))})",
+            }
         )
-        relax_block = ""
-        if relax_enabled:
-            relax_block = (
-                "echo \"=== RELAX ===\"\n"
-                f"{pw_mpi_cmd}{pw_exec} -in relax.in | tee relax.out\n"
-                f"{sync_cmd}\n"
-                "echo \"=== SCF ===\"\n"
-            )
-        return (
-            "#!/bin/bash\n"
-            "set -e\n"
-            + env_header
-            + hse_block
-            + "mkdir -p out tmp\n"
-            + "export TMPDIR=$(pwd)/tmp\n"
-            + "# Edit this script to run specific parts of the pipeline\n"
-            + f"# pw.x ranks={pw_ranks}; pw2wannier90 ranks={wan_ranks}\n"
-            + relax_block
-            + f"{pw_mpi_cmd}{pw_exec} -in scf.in | tee scf.out\n"
-            + f"{pw_mpi_cmd}{pw_exec} -in nscf.in | tee nscf.out\n"
-            + f"{wan_exec} -pp wannier90\n"
-            + f"{wan_mpi_cmd}{pw2wan_exec} -in pw2wan.in | tee pw2wan.out\n"
-            + f"{wan_exec} wannier90\n"
+        ef = run.get("fermi")
+        QMessageBox.information(
+            self,
+            "Ab-initio bands",
+            f"{run['E'].shape[1]} bands x {run['E'].shape[0]} k-points.\n"
+            f"E_F = {ef if ef is None else f'{ef:.4f} eV'}\n\n"
+            + magnetization_summary(run.get("magnetization") or {})
+            + ("\n\nspin-z (lsigma) found." if run.get("sigma_z") is not None else ""),
         )
+
+    def _band_nodes(self, run) -> tuple[list, list]:
+        """High-symmetry tick positions from the bands.in nodes when it is available."""
+        out_dir = self.line_outdir.text().strip() or "./qe_workspace"
+        path = os.path.join(out_dir, "bands.in")
+        k = run["k_dist"]
+        if not os.path.isfile(path) or len(k) < 2:
+            return [], []
+        try:
+            text = open(path).read().split("K_POINTS", 1)[1].splitlines()
+            n = int(text[1].split()[0])
+            rows = [r.split() for r in text[2:2 + n]]
+            counts = [int(r[3]) for r in rows]
+            labels = [r[r.index("!") + 1] if "!" in r else "" for r in rows]
+        except Exception:
+            return [], []
+        idx = [0]
+        for c in counts[:-1]:
+            idx.append(min(idx[-1] + c, len(k) - 1))
+        labels = [("Γ" if l in ("G", "Gamma", "\\Gamma") else l) for l in labels]
+        return [float(k[i]) for i in idx], labels
 
     def generate_qe_files(self):
         if not self.engine.crystal_structure:
@@ -1259,6 +1416,16 @@ class QEGeneratorPanel(QWidget):
                 )
 
             is_mlwf = self.combo_wannier_mode.currentIndex() == 1
+            bands_meta = None
+            if self.chk_bands_stage.isChecked():
+                kpts, klabels = self._bands_kpath()
+                bands_meta = {
+                    "kpath_pts": kpts,
+                    "labels": klabels,
+                    "points_per_segment": int(self.spin_bands_npts.value()),
+                    "nbnd": nbnd,
+                    "lsigma": self.chk_bands_lsigma.isChecked(),
+                }
 
             self._write_relax_sidecar_files(
                 out_dir,
@@ -1272,6 +1439,7 @@ class QEGeneratorPanel(QWidget):
                 geometry=geometry,
                 extras=extras,
                 magnetic=magnetic,
+                bands=bands_meta,
             )
 
             qe_gen.write_scf_input(
@@ -1327,6 +1495,25 @@ class QEGeneratorPanel(QWidget):
                 magnetic=magnetic,
             )
             qe_gen.write_pw2wan_input(out_dir)
+
+            if bands_meta:
+                qe_gen.write_bands_input(
+                    out_dir,
+                    bands_meta["kpath_pts"],
+                    bands_meta["labels"],
+                    ecutwfc=ecut,
+                    nbnd=nbnd,
+                    points_per_segment=bands_meta["points_per_segment"],
+                    use_soc=is_soc_enabled,
+                    vdw_dft_d3=vdw_dft_d3,
+                    magnetic=magnetic,
+                    extras=extras,
+                )
+                qe_gen.write_bandsx_input(out_dir, lsigma=self.chk_bands_lsigma.isChecked())
+                qe_gen.write_projwfc_input(out_dir)
+            if getattr(self, "chk_wf_stage", None) is not None and self.chk_wf_stage.isChecked():
+                qe_gen.write_pp_potential_input(out_dir)
+                qe_gen.write_average_input(out_dir)
 
             pw_exec = self.line_pw_cmd.text().strip()
             wan_exec = self.line_wan_cmd.text().strip()

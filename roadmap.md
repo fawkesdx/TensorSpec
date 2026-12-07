@@ -45,7 +45,7 @@ Grand App
 		- [ ] Semi-infinite structure setup for Green's function calculation (drawn from the crystal suite).
 		- [ ] Define which termination to stop at so we know which band belongs to the surface.
 		-	[ ] Toggle for Wannier90 Hybridization (Atomic Projections vs. Maximally Localized).
-		- [ ] Ab-Initio Band Structure Plotter (Parse and overlay raw QE XML eigenvalues).
+		- [x] Ab-Initio Band Structure Plotter: pipeline stages `bands` → `bands.x` → `projwfc.x` (restartable: a stage whose output has `JOB DONE` is skipped; `core/compute/qe_pipeline.py`), parsers for `bands.x` `.gnu`/`filband`, `lsigma` spin files, `scf.out` Fermi level + magnetic moments, streaming `atomic_proj.xml(.gz)` and `filproj` (`core/dft/qe_bands_io.py`); plot E−E_F vs |k| with fat bands by element / l / atom / layer and spin-z colouring (`plotting/backends/qe_bands_matplotlib.py`, DFT suite canvas, pushable to ARPES overlay).
 		- [ ] Ab-initio Relaxation Pipeline: Support for structural optimization (`relax` and `vc-relax`) input generation and execution inside the Quantum ESPRESSO runner.
 - ARPES Suite
 	- [x] Standalone Kinematics Engine: Convert experimental angles/energies to k_parallel and k_z

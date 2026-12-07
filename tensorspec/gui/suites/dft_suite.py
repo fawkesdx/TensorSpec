@@ -16,6 +16,7 @@ from tensorspec.core.workspace import global_workspace
 # Import the isolated UI components
 from tensorspec.gui.components.dft_panels import TightBindingPanel
 from tensorspec.gui.components.qe_generator_panel import QEGeneratorPanel
+from tensorspec.plotting.backends.qe_bands_matplotlib import draw_qe_bands
 from tensorspec.gui.components.sprkkr_panels import SPRKKRDftPanel
 from tensorspec.core.dft.tb_remote_client import (
     TBCancelled,
@@ -225,6 +226,7 @@ class DFTSuite(QWidget):
         dft_layout.setContentsMargins(0, 0, 0, 0)
         self.engine_stack = QStackedWidget()
         self.qe_panel = QEGeneratorPanel(self.engine)
+        self.qe_panel.bands_run_loaded.connect(self.plot_qe_band_run)
         self.engine_stack.addWidget(self.qe_panel)
         self.sprkkr_panel = SPRKKRDftPanel(self.engine)
         self.engine_stack.addWidget(self.sprkkr_panel)
@@ -1443,6 +1445,42 @@ class DFTSuite(QWidget):
             data["eigenvalues"] = (spin_bands["up"] - fermi) if spin_bands else (eigenvals - fermi)
             data["labels"] = data.get("labels")
         self.btn_push_bands.setEnabled(True)
+
+    def plot_qe_band_run(self, payload: dict):
+        """Draw a parsed bands.x / projwfc.x run (from the QE panel) on the band canvas."""
+        run = payload["run"]
+        self.figure.clear()
+        self.ax = self.figure.add_subplot(111)
+        emin = self.tb_panel.spin_emin.value() if hasattr(self, "tb_panel") else None
+        emax = self.tb_panel.spin_emax.value() if hasattr(self, "tb_panel") else None
+        draw_qe_bands(
+            self.ax,
+            run,
+            fat=payload.get("fat"),
+            spin=payload.get("spin", False),
+            emin=emin,
+            emax=emax,
+            node_pos=payload.get("node_pos"),
+            node_labels=payload.get("node_labels"),
+            title=payload.get("title"),
+        )
+        self.canvas.draw()
+        fermi = run.get("fermi") or 0.0
+        # Push to Workspace -> ARPES overlay uses the same stash as the XML loader
+        self.active_bands_data = {
+            "type": "band_structure",
+            "is_2d": False,
+            "title": payload.get("title", "QE bands"),
+            "onsite_e": 0.0,
+            "h_includes_onsite": False,
+            "arpes_e_fermi_shift": float(fermi),
+            "k_dist": run["k_dist"],
+            "eigenvalues": run["E"] - fermi,
+            "labels": payload.get("node_labels"),
+            "node_idx": None,
+            "qe_fat_bands": payload.get("fat"),
+        }
+        self._stash_qe_bands_for_push(run["k_dist"], run["E"], fermi, None)
 
     def load_qe_xml_bands(self):
         """Loads and overlays raw Quantum ESPRESSO bands onto the current plot."""
