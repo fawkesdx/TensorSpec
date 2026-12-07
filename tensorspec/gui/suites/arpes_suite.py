@@ -84,6 +84,13 @@ class ARPESSuite(QWidget):
         self.btn_refresh = QPushButton("🔄 Refresh List")
         self.btn_refresh.clicked.connect(self.refresh_fetcher_list)
         fetcher_layout.addWidget(self.btn_refresh)
+
+        # Dichroism of measured cuts: CD = CP - s CM, odd/even split, D = CD / SUM, lobes
+        self.btn_dichroism = QPushButton("Dichroism tools…")
+        self.btn_dichroism.setToolTip("CD = CP − s·CM with the helicity scale fitted, odd/even split about k0, "
+                                      "normalized asymmetry and lobe asymmetries; products go to the workspace")
+        self.btn_dichroism.clicked.connect(self.open_dichroism_tools)
+        fetcher_layout.addWidget(self.btn_dichroism)
         
         self.viewer_splitter.addWidget(fetcher_widget)
         
@@ -97,6 +104,14 @@ class ARPESSuite(QWidget):
         
         self.tabs.addTab(self.data_tab, "Data Viewer")
         self.refresh_fetcher_list()
+
+    def open_dichroism_tools(self):
+        """The dichroism dialog; the trees it pushes show up in the fetcher list and the explorer."""
+        from tensorspec.gui.components.arpes_tabs.dichroism_dialog import DichroismDialog
+
+        dlg = DichroismDialog(self)
+        dlg.pushed.connect(lambda _names: (self.refresh_fetcher_list(), self.peakfit_panel.refresh_datasets()))
+        dlg.exec()
 
     def load_arpes_files(self):
         """Allows multi-selection of experimental HDF5 and simulated NPZ files."""

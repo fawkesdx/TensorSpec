@@ -1502,6 +1502,11 @@ class DFTSuite(QWidget):
             "eigenvalues": run["E"] - fermi,
             "labels": payload.get("node_labels"),
             "node_idx": None,
+            # path nodes for the ARPES-suite DFT overlay (k_dist is in 2pi/alat along the path)
+            "node_pos": payload.get("node_pos"),
+            "node_labels": payload.get("node_labels"),
+            "k_unit": "2pi/alat",
+            "alat": payload.get("alat"),
             "qe_fat_bands": payload.get("fat"),
         }
         self._stash_qe_bands_for_push(run["k_dist"], run["E"], fermi, None)

@@ -1355,6 +1355,7 @@ class QEGeneratorPanel(QWidget):
                 "spin": self.chk_plot_spin.isChecked(),
                 "node_pos": node_pos,
                 "node_labels": node_labels,
+                "alat": self._alat(),
                 "title": f"QE bands ({os.path.basename(os.path.normpath(self.line_outdir.text().strip() or 'qe_workspace'))})",
             }
         )
@@ -1391,6 +1392,14 @@ class QEGeneratorPanel(QWidget):
         wf_a = self._last_wf.work_function_ev if self._last_wf is not None else 4.24
         dlg = ChargeTransferDialog(wf_a=wf_a, wf_b=wf_a, parent=self)
         dlg.exec()
+
+    def _alat(self):
+        """|a1| in Å of the loaded structure (QE's alat for ibrav 0), or None."""
+        struct = getattr(getattr(self, "engine", None), "crystal_structure", None)
+        try:
+            return float(np.linalg.norm(struct.lattice.matrix[0])) if struct is not None else None
+        except Exception:
+            return None
 
     def _band_nodes(self, run) -> tuple[list, list]:
         """High-symmetry tick positions from the bands.in nodes when it is available."""

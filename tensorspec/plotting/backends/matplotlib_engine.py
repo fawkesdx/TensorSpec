@@ -367,3 +367,55 @@ def draw_line_fit(ax, dataset, index: int = None, *, show_fit: bool = True, raw_
         ax.axvline(0.0, ls=":", lw=0.6, color="0.5")
     ax.set_title(title or "", fontsize=9)
     return rows
+
+
+def draw_band_overlay(ax, segment, params=None, *, color: str = "#C8322B", lw: float = 0.9,
+                      e_window=(-1.8, 0.6), mirror: bool = True, repeat_zone: bool = True,
+                      label: str | None = None) -> list:
+    """DFT bands of one path segment ``(k[1/Å], E[nb, nk])`` on an E-k axes after the free
+    knobs ``params`` (dE, k0, ks, w): solid for the first zone, dotted for the repeated zone.
+    Returns the Line2D artists so the caller can remove them without redrawing the image."""
+    from tensorspec.core.arpes.band_overlay_fit import band_curves
+
+    kk, EE = segment
+    artists = []
+    first = True
+    for k, e, repeated in band_curves(kk, EE, params, e_window=e_window, mirror=mirror, repeat_zone=repeat_zone):
+        line, = ax.plot(k, e, color=color, lw=lw * (0.7 if repeated else 1.0), ls=":" if repeated else "-",
+                        label=label if (first and label) else None, zorder=4)
+        first = False
+        artists.append(line)
+    return artists
+
+
+def draw_overlay_peaks(ax, points, *, color: str = "cyan", ms: float = 4.0) -> list:
+    """The peaks the overlay was fitted to, as dots."""
+    pts = np.asarray(points, float).reshape(-1, 2)
+    if not len(pts):
+        return []
+    line, = ax.plot(pts[:, 0], pts[:, 1], ".", ms=ms, color=color, mec="k", mew=0.3, zorder=5)
+    return [line]
+
+
+def draw_dichroism_panels(fig, result, *, cmap_cd: str = "bwr", cmap_sum: str = "gray_r") -> list:
+    """Five panels of a :class:`~tensorspec.core.arpes.dichroism.DichroismResult`: CD, odd,
+    even, SUM and ``D = CD / SUM``; returns the axes."""
+    fig.clear()
+    axs = fig.subplots(1, 5, sharey=True)
+    kk, E = result.kk, result.E
+    ext = [kk[0], kk[-1], E[0], E[-1]]
+    vm = float(np.nanpercentile(np.abs(result.cd), 99.8)) or 1.0
+    panels = [
+        (result.cd, f"CD = CP − {result.s:.3f}·CM", cmap_cd, dict(vmin=-vm, vmax=vm)),
+        (result.odd, "odd part", cmap_cd, dict(vmin=-vm, vmax=vm)),
+        (result.even, "even part", cmap_cd, dict(vmin=-vm, vmax=vm)),
+        (result.sm, "CP + CM", cmap_sum, {}),
+        (result.D, "D = CD / (CP + CM)", cmap_cd, dict(vmin=-1, vmax=1)),
+    ]
+    for ax, (arr, title, cmap, kw) in zip(axs, panels):
+        ax.imshow(arr, extent=ext, origin="lower", aspect="auto", cmap=cmap, interpolation="nearest", **kw)
+        ax.axvline(0, color="k", lw=0.4, ls=":")
+        ax.set_title(title, fontsize=9)
+        ax.set_xlabel("k − k0 (1/Å)")
+    axs[0].set_ylabel("E (eV)")
+    return list(axs)

@@ -58,6 +58,8 @@ tensorspec/
 │   │   ├── three_step.py     # Option A: Classic 3-step phenomenological calculations
 │   │   ├── peakfit.py        # MDC/EDC peak fitting (BandModel, FitSettings, fit_line, fit_series); no Qt
 │   │   ├── products.py       # /analysis/mdc_peakfit · edc_peakfit Datasets (peakfit_dataset, line_components)
+│   │   ├── dichroism.py      # CD = CP − s·CM (fitted helicity scale), odd/even about k0, D = CD/SUM, lobes; no Qt
+│   │   ├── band_overlay_fit.py # DFT bands vs peak tracks: segments, free knobs dE/k0/ks/w, stage ladder, /analysis/dft_overlay_fit
 │   │   └── one_step/         # Option B: Advanced 1-step solver submodules
 │   │       ├── __init__.py
 │   │       ├── chinook_wrapper.py  # B1: Chinook TB + free-electron final state
@@ -85,7 +87,7 @@ tensorspec/
 │   ├── __init__.py
 │   ├── backends/              # Low-level rendering engines
 │   │   ├── __init__.py
-│   │   ├── matplotlib_engine.py # Safe CPU rendering for 1D lines & static 2D maps (+ draw_cut_with_tracks / draw_line_fit)
+│   │   ├── matplotlib_engine.py # Safe CPU rendering for 1D lines & static 2D maps (+ draw_cut_with_tracks / draw_line_fit / draw_band_overlay / draw_dichroism_panels)
 │   │   ├── pyvista_engine.py    # Fast GPU rendering for 3D crystal structures & volumes
 │   │   ├── pyqtgraph_engine.py  # High-speed real-time 2D image rendering (optional)
 │   │   ├── qe_bands_matplotlib.py      # Ab-initio band plot (fat bands, spin-z, ticks), planar potential V(z), B2 ARPES map
@@ -106,7 +108,7 @@ tensorspec/
     │   ├── crystal_panel.py      # Crystal View tab body: Structure | Camera | Export sub-tabs
     │   ├── dft_panels.py / qe_generator_panel.py / sprkkr_panels.py / charge_transfer_dialog.py / qe_arpes_panel.py
     │   ├── arpes_panel.py
-    │   ├── arpes_tabs/            # peakfit_explorer_panel.py (ARPES suite tab 3: Peak-fit Explorer)
+    │   ├── arpes_tabs/            # peakfit_explorer_panel.py (ARPES suite tab 3: Peak-fit Explorer) · dft_overlay_dialog.py (DFT overlay…) · dichroism_dialog.py (Dichroism tools…)
     │   ├── peem_panel.py / xas_panel.py  # PEEM: Load/Pair/Drift/BG/Map(PCD·PLD)/Sum Rule; Frame=DataViewer
     │   ├── raman_panel.py / raman_tabs/  # Spectra | Map | Analysis (widgets only → RamanService)
     │   ├── data_viewer_panel.py   # N-D viewer; chrome = axes + display + Δ rows

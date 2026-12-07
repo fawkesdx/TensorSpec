@@ -7,8 +7,13 @@ colour and a table of centre ± err, FWHM and height with the reduced chi2 in th
 "Fit…" opens a minimal band-model dialog and runs ``core.arpes.peakfit.fit_series`` in a
 QThread; the result goes to ``/analysis/<node>`` through ``workspace.write_analysis_data``.
 
-Numerics live in core/arpes/peakfit.py and products.py, drawing in
-plotting/backends/matplotlib_engine.py (draw_cut_with_tracks, draw_line_fit).
+"DFT overlay…" opens ``dft_overlay_dialog.DftOverlayDialog``: a workspace band structure
+(QE run or tight-binding path with labelled nodes) fitted to the stored peak tracks with
+the free knobs dE, k0, k scale and bandwidth, then drawn over the cut.
+
+Numerics live in core/arpes/peakfit.py, products.py and band_overlay_fit.py, drawing in
+plotting/backends/matplotlib_engine.py (draw_cut_with_tracks, draw_line_fit,
+draw_band_overlay).
 """
 from __future__ import annotations
 
@@ -56,8 +61,10 @@ from tensorspec.core.io.matlab_arpes import arpes_metadata_number
 from tensorspec.core.workspace import global_workspace
 from tensorspec.plotting.backends.matplotlib_engine import (
     band_colours,
+    draw_band_overlay,
     draw_cut_with_tracks,
     draw_line_fit,
+    draw_overlay_peaks,
     orient_cut,
 )
 
@@ -390,6 +397,8 @@ class PeakfitExplorerPanel(QWidget):
         self._position = None
         self._dragging = False
         self._artists = {}
+        self._overlay = None             # dict from DftOverlayDialog.overlay()
+        self._overlay_artists = []
         self._worker = None
         self._progress = None
         self._init_ui()
@@ -424,6 +433,15 @@ class PeakfitExplorerPanel(QWidget):
         self.btn_fit = QPushButton("Fit…")
         self.btn_fit.clicked.connect(self.open_fit_dialog)
         bar.addWidget(self.btn_fit)
+        self.btn_dft_overlay = QPushButton("DFT overlay…")
+        self.btn_dft_overlay.setToolTip("Overlay a workspace band structure, fitted to the stored peak tracks (dE, k0, k scale, bandwidth)")
+        self.btn_dft_overlay.clicked.connect(self.open_dft_overlay)
+        bar.addWidget(self.btn_dft_overlay)
+        self.chk_overlay = QCheckBox("Overlay")
+        self.chk_overlay.setChecked(True)
+        self.chk_overlay.setEnabled(False)
+        self.chk_overlay.toggled.connect(lambda _: self._redraw())
+        bar.addWidget(self.chk_overlay)
         self.lbl_readout = QLabel("—")
         self.lbl_readout.setStyleSheet("font-family: monospace; padding: 0 8px;")
         bar.addWidget(self.lbl_readout)
@@ -672,8 +690,66 @@ class PeakfitExplorerPanel(QWidget):
                                              show_fit=self.chk_show_fit.isChecked())
         name, node = self.current_source()
         self.ax_left.set_title(f"{name} : /{node}", fontsize=9)
+        self._draw_overlay()
         self.canvas_left.draw_idle()
         self.set_position(self._position)
+
+    # -- DFT overlay ------------------------------------------------------------
+    @property
+    def overlay(self):
+        return self._overlay
+
+    def set_overlay(self, overlay: dict | None):
+        """Draw (or clear with None) a DFT band overlay from ``DftOverlayDialog.overlay()``."""
+        self._overlay = overlay
+        self.chk_overlay.setEnabled(overlay is not None)
+        self._redraw()
+
+    def _draw_overlay(self):
+        self._overlay_artists = []
+        ov = self._overlay
+        if ov is None or not self.chk_overlay.isChecked() or self._cut is None:
+            return
+        p = ov.get("params") or {}
+        label = (f"{ov.get('band_structure', 'DFT')} {ov.get('segment_name', '')}: "
+                 f"dE={p.get('dE', 0):+.3f} k0={p.get('k0', 0):+.3f} ks={p.get('ks', 1):.3f} w={p.get('w', 1):.3f}")
+        self._overlay_artists = draw_band_overlay(self.ax_left, ov["segment"], p, label=label,
+                                                  **(ov.get("options") or {}))
+        peaks = ov.get("peaks") or {}
+        if len(peaks.get("points", [])):
+            self._overlay_artists += draw_overlay_peaks(self.ax_left, peaks["points"])
+        if self._overlay_artists:
+            self.ax_left.legend(fontsize=7, loc="lower left")
+            self.ax_left.set_xlim(*self._artists["xlim"])
+            self.ax_left.set_ylim(*self._artists["ylim"])
+
+    def open_dft_overlay(self):
+        from tensorspec.gui.components.arpes_tabs.dft_overlay_dialog import DftOverlayDialog
+
+        name, _ = self.current_source()
+        if not name or self._cut is None:
+            QMessageBox.information(self, "DFT overlay", "Pick a 2-D cut from the workspace first.")
+            return
+        sources = self._all_peakfit_nodes(name)
+        dlg = DftOverlayDialog(name, sources, self, overlay=self._overlay)
+        dlg.overlay_applied.connect(self.set_overlay)
+        dlg.exec()
+
+    def _all_peakfit_nodes(self, name: str) -> list:
+        """``[(node, Dataset)]`` of every peak-fit product (MDC and EDC) under /analysis."""
+        item = global_workspace.get(name)
+        if not item or item.get("type") != "spectroscopy_tree":
+            return []
+        out = []
+        try:
+            analysis = item["tree"]["analysis"]
+        except Exception:
+            return out
+        for node, child in analysis.children.items():
+            ds = child.to_dataset() if hasattr(child, "to_dataset") else child.ds
+            if is_peakfit_dataset(ds):
+                out.append((str(node), ds))
+        return sorted(out, key=lambda t: t[0])
 
     def _draw_right(self):
         x, y, values = self._cut
