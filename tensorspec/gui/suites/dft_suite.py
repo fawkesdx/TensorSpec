@@ -499,6 +499,10 @@ class DFTSuite(QWidget):
                     self.qe_panel.spin_kz.setValue(1)
             except Exception:
                 pass
+            try:
+                self.qe_panel.refresh_for_structure()
+            except Exception as exc:
+                print(f"WARN: QE panel refresh failed: {exc}", flush=True)
             hopping = self.engine.get_default_hopping(formula)
             
             self.active_hopping_keys = list(hopping.keys())

@@ -4,9 +4,22 @@ import shutil
 from pymatgen.core import Structure
 
 from tensorspec.core.dft.magnetic_spec import MagneticSpec
+from tensorspec.core.dft.qe_options import QEExtras, check_hubbard_pseudos
 
 IF_POS_FREE = (1, 1, 1)
 IF_POS_FIXED = (0, 0, 0)
+IF_POS_Z_ONLY = (0, 0, 1)
+
+#: Selective-dynamics modes understood by :func:`build_if_pos_mask`.
+IF_POS_MODES = (
+    "none",
+    "fix_reference",
+    "fix_bottom",
+    "fix_species",
+    "z_only",
+    "z_only_species",
+    "z_only_layer",
+)
 
 
 def _resolve_magnetic(magnetic: MagneticSpec | None, use_soc: bool) -> MagneticSpec:
@@ -15,16 +28,32 @@ def _resolve_magnetic(magnetic: MagneticSpec | None, use_soc: bool) -> MagneticS
     return MagneticSpec.from_use_soc(use_soc)
 
 
+def _layer_mask(structure: Structure, layer: int) -> list[bool]:
+    tags = structure.site_properties.get("layer_tag")
+    if not tags:
+        raise ValueError("Structure lacks layer_tag site properties.")
+    suffix = f"_L{layer}"
+    return [str(tag).endswith(suffix) for tag in tags]
+
+
 def build_if_pos_mask(
     structure: Structure,
     mode: str,
     *,
     ref_layer: int = 1,
     z_tol: float = 0.02,
+    species: str | None = None,
 ) -> list[tuple[int, int, int]] | None:
     """Build QE selective-dynamics if_pos list (one triple per site).
 
-    mode: ``none`` | ``fix_reference`` | ``fix_bottom``
+    mode:
+      ``none``            all atoms free
+      ``fix_reference``   stack layer ``ref_layer`` (``layer_tag`` ``_L<n>``) fixed
+      ``fix_bottom``      atoms at the minimum fractional z fixed
+      ``fix_species``     every atom of ``species`` fixed
+      ``z_only``          every atom moves along z only (0 0 1)
+      ``z_only_species``  atoms of ``species`` move along z only, the rest are free
+      ``z_only_layer``    atoms of stack layer ``ref_layer`` move along z only
     """
     if mode in (None, "", "none"):
         return None
@@ -35,12 +64,19 @@ def build_if_pos_mask(
             IF_POS_FIXED if abs(z - z_min) <= z_tol else IF_POS_FREE for z in z_vals
         ]
     if mode == "fix_reference":
-        tags = structure.site_properties.get("layer_tag")
-        if not tags:
-            raise ValueError("Structure lacks layer_tag site properties.")
-        suffix = f"_L{ref_layer}"
+        sel = _layer_mask(structure, ref_layer)
+        return [IF_POS_FIXED if s else IF_POS_FREE for s in sel]
+    if mode == "z_only_layer":
+        sel = _layer_mask(structure, ref_layer)
+        return [IF_POS_Z_ONLY if s else IF_POS_FREE for s in sel]
+    if mode == "z_only":
+        return [IF_POS_Z_ONLY for _ in structure]
+    if mode in ("fix_species", "z_only_species"):
+        if not species:
+            raise ValueError(f"if_pos mode {mode!r} needs a species symbol.")
+        flag = IF_POS_FIXED if mode == "fix_species" else IF_POS_Z_ONLY
         return [
-            IF_POS_FIXED if str(tag).endswith(suffix) else IF_POS_FREE for tag in tags
+            flag if site.specie.symbol == species else IF_POS_FREE for site in structure
         ]
     raise ValueError(f"Unknown if_pos mode: {mode!r}")
 
@@ -78,6 +114,16 @@ class QEInputGenerator:
             if "FR" not in f.upper() and "REL" not in f.upper():
                 return f
         return element_files[0]
+
+    def pseudo_files(self, magnetic: MagneticSpec | None = None, use_soc: bool = False) -> dict[str, str]:
+        """Species symbol -> UPF path that the inputs will use (no copy)."""
+        mag = _resolve_magnetic(magnetic, use_soc)
+        out = {}
+        for el in self.structure.composition.elements:
+            out[el.symbol] = os.path.join(
+                self.app_pseudo_dir, self._pick_pseudo(el.symbol, use_fr=mag.uses_fr_pseudos)
+            )
+        return out
 
     def _generate_atomic_species(
         self,
@@ -125,6 +171,26 @@ class QEInputGenerator:
         """Optional DFT-D3 correction for layered vdW systems."""
         return "\n  vdw_corr = 'dft-d3'" if vdw_dft_d3 else ""
 
+    def _extras_blocks(self, extras: QEExtras | None, mag: MagneticSpec) -> tuple[str, str, str]:
+        """(&CONTROL lines, &SYSTEM lines, trailing cards) from :class:`QEExtras`.
+
+        Also enforces the FR-pseudopotential + Hubbard rule (pw.x stops in ``average_pp``
+        otherwise), for every pw.x input including relax.in.
+        """
+        if extras is None:
+            return "", "", ""
+        if extras.hubbard:
+            try:
+                files = self.pseudo_files(mag)
+            except (FileNotFoundError, ValueError):
+                files = {}
+            check_hubbard_pseudos(extras.hubbard, files, lspinorb=mag.use_soc)
+        return extras.control_flags(), extras.system_flags(self.structure), extras.cards()
+
+    # NOTE: GPU builds of pw.x use the GPU automatically; there is no ``use_gpu`` input
+    # variable in INPUT_PW (QE 7.x). ``use_gpu`` is accepted for API compatibility and
+    # only influences the run script (CUDA_VISIBLE_DEVICES), never the namelists.
+
     def write_scf_input(
         self,
         out_dir: str,
@@ -135,6 +201,8 @@ class QEInputGenerator:
         use_gpu: bool = False,
         vdw_dft_d3: bool = False,
         magnetic: MagneticSpec | None = None,
+        extras: QEExtras | None = None,
+        nbnd: int | None = None,
     ):
         """Generates the main self-consistent field (SCF) input file."""
         os.makedirs(out_dir, exist_ok=True)
@@ -148,8 +216,9 @@ class QEInputGenerator:
 
         atomic_species_str = self._generate_atomic_species(out_dir, use_soc, magnetic=mag)
         mag_flags = mag.system_flags(type_labels)
-        gpu_flags = "\n  use_gpu = .true." if use_gpu else ""
         vdw_flags = self._vdw_system_flag(vdw_dft_d3)
+        ctrl_extra, sys_extra, cards = self._extras_blocks(extras, mag)
+        nbnd_flag = f"\n  nbnd = {int(nbnd)}" if nbnd else ""
         # Magnetic Mn SCF diverges at the non-magnetic mixing_beta = 0.7.
         mixing_beta = 0.3 if mag.mode in ("collinear", "afm") else 0.7
 
@@ -158,17 +227,17 @@ class QEInputGenerator:
   prefix = '{self.prefix}'
   outdir = './out/'
   pseudo_dir = './pseudo/'
-  wf_collect = .true.
+  wf_collect = .true.{ctrl_extra}
 /
 &SYSTEM
   ibrav = {ibrav}
   nat = {nat}
-  ntyp = {ntyp}
+  ntyp = {ntyp}{nbnd_flag}
   ecutwfc = {ecutwfc}
   ecutrho = {ecutrho}
   occupations = 'smearing'
   smearing = 'marzari-vanderbilt'
-  degauss = 0.01{mag_flags}{gpu_flags}{vdw_flags}
+  degauss = 0.01{mag_flags}{vdw_flags}{sys_extra}
 /
 &ELECTRONS
   conv_thr = 1.0d-8
@@ -183,7 +252,7 @@ ATOMIC_SPECIES
 
 K_POINTS {{automatic}}
   {kmesh[0]} {kmesh[1]} {kmesh[2]}  0 0 0
-"""
+{cards}"""
         with open(scf_path, "w") as f:
             f.write(scf_content)
         return scf_path
@@ -201,6 +270,7 @@ K_POINTS {{automatic}}
         calculation: str = "relax",
         if_pos=None,
         magnetic: MagneticSpec | None = None,
+        extras: QEExtras | None = None,
     ) -> str:
         """Generates ionic or variable-cell relaxation input (relax.in)."""
         os.makedirs(out_dir, exist_ok=True)
@@ -214,8 +284,8 @@ K_POINTS {{automatic}}
 
         atomic_species_str = self._generate_atomic_species(out_dir, use_soc, magnetic=mag)
         mag_flags = mag.system_flags(type_labels)
-        gpu_flags = "\n  use_gpu = .true." if use_gpu else ""
         vdw_flags = self._vdw_system_flag(vdw_dft_d3)
+        ctrl_extra, sys_extra, cards = self._extras_blocks(extras, mag)
 
         cell_block = ""
         if calculation == "vc-relax":
@@ -232,7 +302,7 @@ K_POINTS {{automatic}}
   outdir = './out/'
   pseudo_dir = './pseudo/'
   wf_collect = .true.
-  forc_conv_thr = 1.0d-3
+  forc_conv_thr = 1.0d-3{ctrl_extra}
 /
 &SYSTEM
   ibrav = {ibrav}
@@ -242,7 +312,7 @@ K_POINTS {{automatic}}
   ecutrho = {ecutrho}
   occupations = 'smearing'
   smearing = 'marzari-vanderbilt'
-  degauss = 0.01{mag_flags}{gpu_flags}{vdw_flags}
+  degauss = 0.01{mag_flags}{vdw_flags}{sys_extra}
 /
 &ELECTRONS
   conv_thr = 1.0d-8
@@ -260,7 +330,7 @@ K_POINTS {{automatic}}
 
 K_POINTS {{automatic}}
   {kmesh[0]} {kmesh[1]} {kmesh[2]}  0 0 0
-"""
+{cards}"""
         with open(relax_path, "w") as f:
             f.write(relax_content)
         return relax_path
@@ -276,6 +346,7 @@ K_POINTS {{automatic}}
         use_gpu: bool = False,
         vdw_dft_d3: bool = False,
         magnetic: MagneticSpec | None = None,
+        extras: QEExtras | None = None,
     ):
         """Generates the non-self-consistent field (NSCF) input file with explicit k-points."""
         nscf_path = os.path.join(out_dir, "nscf.in")
@@ -290,15 +361,15 @@ K_POINTS {{automatic}}
         kpts = self._generate_explicit_kpoints(kmesh)
         kpts_qe = "\n".join([f"{k}  1.0" for k in kpts])
         mag_flags = mag.system_flags(type_labels)
-        gpu_flags = "\n  use_gpu = .true." if use_gpu else ""
         vdw_flags = self._vdw_system_flag(vdw_dft_d3)
+        ctrl_extra, sys_extra, cards = self._extras_blocks(extras, mag)
 
         nscf_content = f"""&CONTROL
   calculation = 'nscf'
   prefix = '{self.prefix}'
   outdir = './out/'
   pseudo_dir = './pseudo/'
-  wf_collect = .true.
+  wf_collect = .true.{ctrl_extra}
 /
 &SYSTEM
   ibrav = {ibrav}
@@ -311,7 +382,7 @@ K_POINTS {{automatic}}
   ecutrho = {ecutrho}
   occupations = 'smearing'
   smearing = 'marzari-vanderbilt'
-  degauss = 0.01{mag_flags}{gpu_flags}{vdw_flags}
+  degauss = 0.01{mag_flags}{vdw_flags}{sys_extra}
 /
 &ELECTRONS
   conv_thr = 1.0d-8
@@ -327,10 +398,162 @@ ATOMIC_SPECIES
 K_POINTS {{crystal}}
 {len(kpts)}
 {kpts_qe}
-"""
+{cards}"""
         with open(nscf_path, "w") as f:
             f.write(nscf_content)
         return nscf_path
+
+    # ------------------------------------------------------------------ band structure
+    def write_bands_input(
+        self,
+        out_dir: str,
+        kpath_pts,
+        labels,
+        *,
+        ecutwfc: float = 60.0,
+        ecutrho: float = 240.0,
+        nbnd: int = 12,
+        points_per_segment: int = 60,
+        use_soc: bool = False,
+        vdw_dft_d3: bool = False,
+        magnetic: MagneticSpec | None = None,
+        extras: QEExtras | None = None,
+    ) -> str:
+        """``calculation = 'bands'`` on a high-symmetry path (``K_POINTS {crystal_b}``).
+
+        ``kpath_pts`` are fractional reciprocal coordinates of the path nodes (as returned
+        by the DFT suite k-path generator); the last node gets weight 1.
+        """
+        bands_path = os.path.join(out_dir, "bands.in")
+        mag = _resolve_magnetic(magnetic, use_soc)
+
+        nat = len(self.structure)
+        type_labels = mag.unique_types(self.structure)
+        ntyp = len(type_labels)
+        atomic_species_str = self._generate_atomic_species(out_dir, use_soc, magnetic=mag)
+        mag_flags = mag.system_flags(type_labels)
+        vdw_flags = self._vdw_system_flag(vdw_dft_d3)
+        ctrl_extra, sys_extra, cards = self._extras_blocks(extras, mag)
+
+        pts = [list(map(float, p)) for p in kpath_pts]
+        labs = list(labels) if labels is not None else [""] * len(pts)
+        k_lines = []
+        for i, p in enumerate(pts):
+            n = int(points_per_segment) if i < len(pts) - 1 else 1
+            lab = str(labs[i]).replace("$", "").replace("\\", "") if i < len(labs) else ""
+            k_lines.append(f"  {p[0]:.8f} {p[1]:.8f} {p[2]:.8f} {n}   ! {lab}")
+
+        content = f"""&CONTROL
+  calculation = 'bands'
+  prefix = '{self.prefix}'
+  outdir = './out/'
+  pseudo_dir = './pseudo/'
+  verbosity = 'high'{ctrl_extra}
+/
+&SYSTEM
+  ibrav = 0
+  nat = {nat}
+  ntyp = {ntyp}
+  nbnd = {nbnd}
+  ecutwfc = {ecutwfc}
+  ecutrho = {ecutrho}
+  occupations = 'smearing'
+  smearing = 'marzari-vanderbilt'
+  degauss = 0.01{mag_flags}{vdw_flags}{sys_extra}
+/
+&ELECTRONS
+  conv_thr = 1.0d-8
+  mixing_beta = 0.7
+/
+ATOMIC_SPECIES
+{atomic_species_str}
+
+{self._generate_cell_parameters()}
+
+{self._generate_atomic_positions(magnetic=mag)}
+
+K_POINTS {{crystal_b}}
+{len(pts)}
+{chr(10).join(k_lines)}
+{cards}"""
+        with open(bands_path, "w") as f:
+            f.write(content)
+        return bands_path
+
+    def write_bandsx_input(self, out_dir: str, *, filband: str | None = None, lsigma: bool = False) -> str:
+        """``bands.x`` post-processing input (``bandsx.in``) -> ``<prefix>_bands.dat(.gnu)``.
+
+        ``lsigma`` adds ``lsigma(3) = .true.`` (spin-z expectation per band, noncollinear
+        runs) written to ``<filband>.3``.
+        """
+        path = os.path.join(out_dir, "bandsx.in")
+        filband = filband or f"{self.prefix}_bands.dat"
+        sigma = "\n  lsigma(3) = .true." if lsigma else ""
+        content = f"""&BANDS
+  prefix = '{self.prefix}'
+  outdir = './out/'
+  filband = '{filband}'
+  lsym = .false.{sigma}
+/
+"""
+        with open(path, "w") as f:
+            f.write(content)
+        return path
+
+    def write_projwfc_input(
+        self,
+        out_dir: str,
+        *,
+        filproj: str | None = None,
+        degauss: float = 0.003,
+        delta_e: float = 0.02,
+    ) -> str:
+        """``projwfc.x`` input (``projwfc.in``). Keeps ``out/<prefix>.save/atomic_proj.xml``."""
+        path = os.path.join(out_dir, "projwfc.in")
+        filproj = filproj or f"{self.prefix}_proj"
+        content = f"""&PROJWFC
+  prefix = '{self.prefix}'
+  outdir = './out/'
+  filproj = '{filproj}'
+  filpdos = '{self.prefix}_pdos'
+  lsym = .false.
+  DeltaE = {delta_e}
+  degauss = {degauss}
+/
+"""
+        with open(path, "w") as f:
+            f.write(content)
+        return path
+
+    # ------------------------------------------------------------------ work function
+    def write_pp_potential_input(self, out_dir: str, *, filplot: str = "pot.dat") -> str:
+        """``pp.x`` input: electrostatic potential (``plot_num = 11``) -> ``filplot``."""
+        path = os.path.join(out_dir, "pp.in")
+        content = f"""&INPUTPP
+  prefix = '{self.prefix}'
+  outdir = './out/'
+  filplot = '{filplot}'
+  plot_num = 11
+/
+"""
+        with open(path, "w") as f:
+            f.write(content)
+        return path
+
+    def write_average_input(
+        self,
+        out_dir: str,
+        *,
+        filplot: str = "pot.dat",
+        npts: int = 600,
+        window_bohr: float = 3.0,
+    ) -> str:
+        """``average.x`` stdin file: planar average along z of ``filplot`` -> ``avg.dat``."""
+        path = os.path.join(out_dir, "avg.in")
+        content = f"1\n{filplot}\n1.0\n{int(npts)}\n3\n{float(window_bohr)}\n"
+        with open(path, "w") as f:
+            f.write(content)
+        return path
 
     def write_wannier90_input(
         self,
@@ -396,7 +619,7 @@ end kpoints
             kpath_obj = HighSymmKpath(self.structure)
             kpts_dict = kpath_obj.kpath['kpoints']
             path_segments = kpath_obj.kpath['path']
-            
+
             path_lines = []
             for segment in path_segments:
                 for i in range(len(segment) - 1):
@@ -405,7 +628,7 @@ end kpoints
                     l1_str = "G" if "Gamma" in l1 or l1 == "\\Gamma" else l1
                     l2_str = "G" if "Gamma" in l2 or l2 == "\\Gamma" else l2
                     path_lines.append(f"{l1_str} {p1[0]:.5f} {p1[1]:.5f} {p1[2]:.5f}  {l2_str} {p2[0]:.5f} {p2[1]:.5f} {p2[2]:.5f}")
-                    
+
             win_content += "\nbands_plot = true\n"
             win_content += "bands_num_points = 100\n"
             win_content += "begin kpoint_path\n"
@@ -422,7 +645,7 @@ end kpoints
         """Generates the bridge input file for pw2wannier90.x."""
         pw2wan_path = os.path.join(out_dir, "pw2wan.in")
         abs_out = os.path.abspath(os.path.join(out_dir, "out")) + "/"
-        
+
         content = f"""&inputpp
   outdir = './out/'
   prefix = '{self.prefix}'
@@ -461,12 +684,14 @@ end kpoints
             positions.append(line)
         return "\n".join(positions)
 
-    def resolve_if_pos(self, mode: str, *, ref_layer: int = 1, z_tol: float = 0.02):
+    def resolve_if_pos(
+        self, mode: str, *, ref_layer: int = 1, z_tol: float = 0.02, species: str | None = None
+    ):
         """Convenience wrapper around :func:`build_if_pos_mask` for this structure."""
         return build_if_pos_mask(
-            self.structure, mode, ref_layer=ref_layer, z_tol=z_tol
+            self.structure, mode, ref_layer=ref_layer, z_tol=z_tol, species=species
         )
-    
+
     def _detect_soc(self) -> bool:
         """Detects if any provided pseudopotential is fully relativistic (SOC)."""
         for el in self.structure.composition.elements:

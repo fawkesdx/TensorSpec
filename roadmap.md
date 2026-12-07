@@ -40,6 +40,7 @@ Grand App
 		- [x] GUI component for defining pseudo_dir, k-mesh, and functionals (PBE, LDA, HSE).
 		- [x] Local subprocess execution runner with thread-safety.
 		- [x] Parse resulting wannier90_hr.dat back into the Tight Binding engine.
+		- [x] QE slab options (`core/dft/qe_options.py`, QE panel): `assume_isolated='2D'` (auto-suggested, cell-size warning), DFT+U `HUBBARD {ortho-atomic}` card with UPF `PP_CHI` manifold check (FR pseudos force SOC), gate / charged-plate doping (carrier density → `tot_charge`, `zgate`), species / layer / z-only relax masks, nbnd suggestion from UPF valence, UPF cutoff hints. Removed the bogus `use_gpu` namelist flag (GPU builds of pw.x use the GPU by themselves).
 		- [ ] Slab creation for surface slab calculations (drawn from the structure from the crystal suite).
 		- [ ] Semi-infinite structure setup for Green's function calculation (drawn from the crystal suite).
 		- [ ] Define which termination to stop at so we know which band belongs to the surface.

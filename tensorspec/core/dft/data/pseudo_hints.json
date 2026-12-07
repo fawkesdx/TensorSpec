@@ -1,0 +1,6 @@
+{
+  "_comment": "Cutoff hints in Ry for UPF files that carry none in their header (ONCVPSP / PseudoDojo). Keys are UPF file names; a pseudo_hints.json next to the UPF files overrides this table. Values: PseudoDojo nc-fr-04 PBE standard 'normal' hints (W-sp_r, Te-d_r, C_r).",
+  "W_FR.upf": {"normal": 74},
+  "Te_FR.upf": {"normal": 80},
+  "C_FR.upf": {"normal": 82}
+}

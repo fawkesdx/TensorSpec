@@ -8,7 +8,9 @@ from pathlib import Path
 
 from pymatgen.core import Structure
 
+from tensorspec.core.dft.magnetic_spec import MagneticSpec
 from tensorspec.core.dft.qe_generator import QEInputGenerator
+from tensorspec.core.dft.qe_options import QEExtras
 from tensorspec.core.dft.qe_relax_io import parse_qe_relaxed_structure, write_relaxed_cif
 
 META_FILENAME = "tensorspec_relax_meta.json"
@@ -58,6 +60,13 @@ def sync_after_relax(
     gen.app_pseudo_dir = resolved_pseudo
 
     kmesh = tuple(meta["kmesh"])
+    extras = QEExtras.from_meta(meta.get("extras"))
+    magnetic = None
+    if isinstance(meta.get("magnetic"), dict):
+        try:
+            magnetic = MagneticSpec(**meta["magnetic"])
+        except (TypeError, ValueError):
+            magnetic = None
     gen.write_scf_input(
         str(out),
         ecutwfc=meta["ecutwfc"],
@@ -66,6 +75,8 @@ def sync_after_relax(
         use_soc=meta.get("use_soc", False),
         use_gpu=meta.get("use_gpu", False),
         vdw_dft_d3=meta.get("vdw_dft_d3", False),
+        extras=extras,
+        magnetic=magnetic,
     )
     gen.write_nscf_input(
         str(out),
@@ -76,13 +87,31 @@ def sync_after_relax(
         use_soc=meta.get("use_soc", False),
         use_gpu=meta.get("use_gpu", False),
         vdw_dft_d3=meta.get("vdw_dft_d3", False),
+        extras=extras,
+        magnetic=magnetic,
     )
+    bands = meta.get("bands")
+    if bands:
+        gen.write_bands_input(
+            str(out),
+            bands["kpath_pts"],
+            bands.get("labels"),
+            ecutwfc=meta["ecutwfc"],
+            ecutrho=meta["ecutrho"],
+            nbnd=bands.get("nbnd", meta.get("nbnd", 12)),
+            points_per_segment=bands.get("points_per_segment", 60),
+            use_soc=meta.get("use_soc", False),
+            vdw_dft_d3=meta.get("vdw_dft_d3", False),
+            extras=extras,
+            magnetic=magnetic,
+        )
     gen.write_wannier90_input(
         str(out),
         kmesh=kmesh,
         num_wann=meta.get("nbnd", 12),
         use_soc=meta.get("use_soc", False),
         mlwf_mode=meta.get("mlwf", False),
+        magnetic=magnetic,
     )
     gen.write_pw2wan_input(str(out))
 

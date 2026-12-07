@@ -41,7 +41,9 @@ tensorspec/
 │   ├── dft/                  # Nested folder for separated DFT physics engines
 │   │   ├── __init__.py
 │   │   ├── chinook_tb.py     # Tight Binding & Slater-Koster math engine
-│   │   └── qe_generator.py   # Quantum Espresso & Wannier90 input file generator
+│   │   ├── qe_generator.py   # Quantum Espresso & Wannier90 input file generator (scf/relax/nscf/bands/projwfc/pp)
+│   │   ├── qe_options.py     # 2D cutoff, DFT+U (HUBBARD card), gate doping, UPF helpers (labels, z_valence, cutoff hints)
+│   │   └── data/pseudo_hints.json  # cutoff hints for UPFs without an in-file hint
 │   ├── arpes_engine.py       # MAIN ROUTER: Routes calculation to three_step.py or one_step/
 │   ├── arpes/                # Nested folder for separated physics engines
 │   │   ├── __init__.py

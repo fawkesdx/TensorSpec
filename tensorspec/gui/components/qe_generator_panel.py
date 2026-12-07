@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import os
 import subprocess
@@ -8,11 +9,25 @@ from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (QWidget, QFormLayout, QGroupBox, QComboBox, 
                                QSpinBox, QDoubleSpinBox, QHBoxLayout, QLineEdit, QPushButton, 
                                QMessageBox, QPlainTextEdit, QVBoxLayout, QCheckBox, QLabel,
-                               QProgressDialog, QApplication, QInputDialog)
+                               QProgressDialog, QApplication, QInputDialog, QTableWidget,
+                               QTableWidgetItem, QHeaderView)
 
 from pymatgen.core import Structure
 
 from tensorspec.core.dft.qe_generator import QEInputGenerator, build_if_pos_mask
+from tensorspec.core.dft.qe_options import (
+    GateSpec,
+    HubbardU,
+    QEExtras,
+    check_2d_cell,
+    check_hubbard_pseudos,
+    cutoff_hint_summary,
+    default_hubbard_manifold,
+    nbnd_suggestion,
+    resolve_hubbard_manifold,
+    suggest_2d_cutoff,
+    valence_electrons,
+)
 from tensorspec.core.dft.magnetic_spec import (
     MagneticSpec,
     afm_split_spec,
@@ -303,8 +318,17 @@ class QEGeneratorPanel(QWidget):
         self._sync_magnetic_ui()
         
         self.spin_nbnd = QSpinBox()
-        self.spin_nbnd.setRange(1, 500); self.spin_nbnd.setValue(12)
-        qe_form.addRow("Number of Bands (nbnd):", self.spin_nbnd)
+        self.spin_nbnd.setRange(1, 2000); self.spin_nbnd.setValue(12)
+        nbnd_row = QHBoxLayout()
+        nbnd_row.addWidget(self.spin_nbnd)
+        self.btn_nbnd_suggest = QPushButton("Suggest")
+        self.btn_nbnd_suggest.setToolTip(
+            "Occupied bands from the UPF valence charge (spinor bands = N_e with SOC, "
+            "N_e/2 otherwise) + 20 % + 4."
+        )
+        self.btn_nbnd_suggest.clicked.connect(self.suggest_nbnd)
+        nbnd_row.addWidget(self.btn_nbnd_suggest)
+        qe_form.addRow("Number of Bands (nbnd):", nbnd_row)
         
         # 1. Wannier Hybridization Toggle
         self.combo_wannier_mode = QComboBox()
@@ -334,20 +358,104 @@ class QEGeneratorPanel(QWidget):
 
         self.combo_selective = QComboBox()
         self.combo_selective.addItem("None", "none")
-        self.combo_selective.addItem("Fix stack layer 1 (_L1)", "fix_reference")
+        self.combo_selective.addItem("Fix stack layer N (_LN)", "fix_reference")
         self.combo_selective.addItem("Fix bottom layer (min z)", "fix_bottom")
+        self.combo_selective.addItem("Fix species…", "fix_species")
+        self.combo_selective.addItem("z only (all atoms)", "z_only")
+        self.combo_selective.addItem("z only for species…", "z_only_species")
+        self.combo_selective.addItem("z only for stack layer N", "z_only_layer")
         self.combo_selective.setToolTip(
             "Hold selected atoms fixed during ionic relax (QE if_pos).\n"
-            "Stack layer 1: sites tagged _L1 (first layer in Push stack order,\n"
-            "not necessarily the Push dialog reference lattice).\n"
-            "Bottom layer: all sites at minimum fractional z."
+            "Stack layer N: sites tagged _LN (Push stack order).\n"
+            "Bottom layer: all sites at minimum fractional z.\n"
+            "z only: if_pos = 0 0 1 (atoms slide along the normal only)."
         )
-        qe_form.addRow("Fix atoms during relax:", self.combo_selective)
+        sel_row = QHBoxLayout()
+        sel_row.addWidget(self.combo_selective)
+        self.combo_selective_species = QComboBox()
+        self.combo_selective_species.setToolTip("Species for the 'species…' masks")
+        sel_row.addWidget(self.combo_selective_species)
+        self.spin_selective_layer = QSpinBox()
+        self.spin_selective_layer.setRange(1, 20)
+        self.spin_selective_layer.setValue(1)
+        self.spin_selective_layer.setPrefix("L")
+        self.spin_selective_layer.setToolTip("Stack layer index for the 'layer N' masks")
+        sel_row.addWidget(self.spin_selective_layer)
+        qe_form.addRow("Fix atoms during relax:", sel_row)
         self.combo_geometry.currentIndexChanged.connect(self._sync_selective_dynamics_ui)
+        self.combo_selective.currentIndexChanged.connect(self._sync_selective_dynamics_ui)
 
         self.chk_vdw = QCheckBox("vdW DFT-D3 (recommended for 2D stacks)")
         self.chk_vdw.setChecked(False)
         qe_form.addRow("Dispersion:", self.chk_vdw)
+
+        # --- Slab options: 2D Coulomb cutoff, DFT+U, gate doping, cutoff hints ---
+        self.chk_2d = QCheckBox("assume_isolated = '2D' (slab Coulomb cutoff)")
+        self.chk_2d.setToolTip(
+            "Truncate the Coulomb interaction along c (Sohier et al. 2017). Needs the slab\n"
+            "centred at c/2 and c > 2 x (slab thickness + ~2 Å). Auto-suggested when the\n"
+            "cell has c > 12 Å with a vacuum gap. With it the vacuum level is 0 eV."
+        )
+        qe_form.addRow("2D cutoff:", self.chk_2d)
+
+        hub_host = QWidget()
+        hub_layout = QVBoxLayout(hub_host)
+        hub_layout.setContentsMargins(0, 0, 0, 0)
+        self.table_hubbard = QTableWidget(0, 3)
+        self.table_hubbard.setHorizontalHeaderLabels(["species", "manifold", "U (eV)"])
+        self.table_hubbard.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table_hubbard.setMaximumHeight(90)
+        self.table_hubbard.setToolTip(
+            "QE 7.x HUBBARD {ortho-atomic} card, rows 'U W-5d 2.5'. The manifold is\n"
+            "principal number + l letter and must match a PP_CHI label of the UPF.\n"
+            "With fully relativistic UPFs DFT+U needs the SOC mode (pw.x average_pp rule)."
+        )
+        hub_layout.addWidget(self.table_hubbard)
+        hub_btns = QHBoxLayout()
+        self.btn_hubbard_add = QPushButton("＋ U")
+        self.btn_hubbard_add.clicked.connect(self._hubbard_add_clicked)
+        self.btn_hubbard_del = QPushButton("－")
+        self.btn_hubbard_del.clicked.connect(self._hubbard_remove_clicked)
+        hub_btns.addWidget(self.btn_hubbard_add)
+        hub_btns.addWidget(self.btn_hubbard_del)
+        hub_btns.addStretch()
+        hub_layout.addLayout(hub_btns)
+        qe_form.addRow("DFT+U:", hub_host)
+
+        gate_row = QHBoxLayout()
+        self.chk_gate = QCheckBox("Gate")
+        self.chk_gate.setToolTip(
+            "Charged-plate doping: gate = .true. (&CONTROL) with tot_charge / zgate\n"
+            "(&SYSTEM). Carrier density > 0 adds electrons; the plate sits halfway\n"
+            "between the slab face and the cell boundary. Works with the 2D cutoff\n"
+            "(QE 7.5). relaxz = .false., block = .false."
+        )
+        gate_row.addWidget(self.chk_gate)
+        self.spin_gate_density = QDoubleSpinBox()
+        self.spin_gate_density.setRange(-1000.0, 1000.0)
+        self.spin_gate_density.setDecimals(3)
+        self.spin_gate_density.setValue(1.0)
+        self.spin_gate_density.setSuffix(" ×10¹² e/cm²")
+        self.spin_gate_density.setEnabled(False)
+        gate_row.addWidget(self.spin_gate_density)
+        self.combo_gate_side = QComboBox()
+        self.combo_gate_side.addItem("plate above", "above")
+        self.combo_gate_side.addItem("plate below", "below")
+        self.combo_gate_side.setEnabled(False)
+        gate_row.addWidget(self.combo_gate_side)
+        self.lbl_gate_charge = QLabel("")
+        gate_row.addWidget(self.lbl_gate_charge)
+        gate_row.addStretch()
+        self.chk_gate.toggled.connect(self._sync_gate_ui)
+        self.spin_gate_density.valueChanged.connect(self._sync_gate_ui)
+        qe_form.addRow("Doping:", gate_row)
+
+        self.lbl_cutoff_hint = QLabel("Cutoff hints: load a structure")
+        self.lbl_cutoff_hint.setWordWrap(True)
+        self.lbl_cutoff_hint.setStyleSheet("color: #888;")
+        qe_form.addRow("UPF hints:", self.lbl_cutoff_hint)
+        self.spin_ecut.valueChanged.connect(self._refresh_cutoff_hint)
+        self.combo_magnetic.currentIndexChanged.connect(self._refresh_cutoff_hint)
 
         self.line_outdir = QLineEdit("./qe_workspace")
         qe_form.addRow("Output Directory:", self.line_outdir)
@@ -383,8 +491,8 @@ class QEGeneratorPanel(QWidget):
         self.combo_pw_backend.addItem("CPU (MPI pw.x)", "cpu")
         self.combo_pw_backend.addItem("GPU (CUDA pw.x)", "gpu")
         self.combo_pw_backend.setToolTip(
-            "GPU uses Quantum ESPRESSO use_gpu=.true. (not GrizzlyME). "
-            "Requires pw.x built with CUDA (remote QE GPU env). "
+            "GPU: run a CUDA build of pw.x (it uses the GPU automatically; there is no "
+            "use_gpu input variable). Only CUDA_VISIBLE_DEVICES and the rank count change. "
             "Mac/local conda pw.x is usually CPU-only."
         )
         self.combo_gpu_device = QComboBox()
@@ -491,6 +599,7 @@ class QEGeneratorPanel(QWidget):
         self._sync_selective_dynamics_ui()
         self._update_push_relaxed_button()
         self._rebuild_mag_table()
+        self._sync_gate_ui()
 
     def _magnetic_mode(self) -> str:
         return self.combo_magnetic.currentData() or "off"
@@ -604,20 +713,176 @@ class QEGeneratorPanel(QWidget):
         relax_enabled = geometry in ("relax_ions", "vc_relax")
         self.combo_selective.setEnabled(relax_enabled)
 
-        has_tags = bool(
-            self.engine.crystal_structure is not None
-            and "layer_tag" in self.engine.crystal_structure.site_properties
-        )
-        ref_item = self.combo_selective.model().item(1)
-        if ref_item is not None:
-            ref_item.setEnabled(has_tags)
-            ref_item.setToolTip(
+        struct = self.engine.crystal_structure
+        has_tags = bool(struct is not None and "layer_tag" in struct.site_properties)
+        model = self.combo_selective.model()
+        for idx in range(self.combo_selective.count()):
+            mode = self.combo_selective.itemData(idx)
+            item = model.item(idx)
+            if item is None or mode not in ("fix_reference", "z_only_layer"):
+                continue
+            item.setEnabled(has_tags)
+            item.setToolTip(
                 "Requires layer_tag from Crystal Push stack rebuild."
                 if not has_tags
-                else "Fix substrate (_L1 tags); relax upper layer(s)."
+                else "Stack layer _LN (Push stack order)."
             )
-        if not has_tags and self.combo_selective.currentData() == "fix_reference":
+        if not has_tags and self.combo_selective.currentData() in ("fix_reference", "z_only_layer"):
             self.combo_selective.setCurrentIndex(0)
+
+        # species picker follows the loaded structure
+        symbols = [el.symbol for el in struct.composition.elements] if struct is not None else []
+        current = self.combo_selective_species.currentText()
+        if symbols != [self.combo_selective_species.itemText(i) for i in range(self.combo_selective_species.count())]:
+            self.combo_selective_species.blockSignals(True)
+            self.combo_selective_species.clear()
+            self.combo_selective_species.addItems(symbols)
+            if current in symbols:
+                self.combo_selective_species.setCurrentText(current)
+            self.combo_selective_species.blockSignals(False)
+        mode = self.combo_selective.currentData()
+        self.combo_selective_species.setVisible(mode in ("fix_species", "z_only_species"))
+        self.spin_selective_layer.setVisible(mode in ("fix_reference", "z_only_layer"))
+
+    def refresh_for_structure(self) -> None:
+        """Called by the DFT suite after a structure is loaded into the engine."""
+        self._rebuild_mag_table()
+        self._sync_selective_dynamics_ui()
+        self._refresh_cutoff_hint()
+        self._sync_gate_ui()
+        struct = self.engine.crystal_structure
+        if struct is not None:
+            try:
+                self.chk_2d.setChecked(suggest_2d_cutoff(struct))
+            except Exception:
+                pass
+
+    def _pseudo_files_safe(self) -> dict[str, str]:
+        struct = self.engine.crystal_structure
+        if struct is None:
+            return {}
+        gen = QEInputGenerator(struct)
+        try:
+            return gen.pseudo_files(self._build_magnetic_spec())
+        except Exception:
+            return {}
+
+    def _refresh_cutoff_hint(self, *_args) -> None:
+        files = self._pseudo_files_safe()
+        if not files:
+            self.lbl_cutoff_hint.setText("Cutoff hints: load a structure (and UPF files in ./pseudo)")
+            return
+        text = cutoff_hint_summary(files, float(self.spin_ecut.value()))
+        self.lbl_cutoff_hint.setText(text)
+        self.lbl_cutoff_hint.setStyleSheet(
+            "color: #c0392b;" if "below hint" in text else "color: #888;"
+        )
+
+    def _sync_gate_ui(self, *_args) -> None:
+        on = self.chk_gate.isChecked()
+        self.spin_gate_density.setEnabled(on)
+        self.combo_gate_side.setEnabled(on)
+        struct = self.engine.crystal_structure
+        if on and struct is not None:
+            gate = self._build_gate_spec()
+            self.lbl_gate_charge.setText(
+                f"tot_charge = {gate.tot_charge(struct):+.4f} e/cell, zgate = {gate.zgate(struct):.3f}"
+            )
+        else:
+            self.lbl_gate_charge.setText("")
+
+    def _build_gate_spec(self) -> GateSpec:
+        return GateSpec(
+            carrier_density_cm2=float(self.spin_gate_density.value()) * 1e12,
+            plate=self.combo_gate_side.currentData() or "above",
+        )
+
+    def _hubbard_add_clicked(self):
+        struct = self.engine.crystal_structure
+        if struct is None:
+            QMessageBox.warning(self, "No structure", "Load a crystal before adding Hubbard U.")
+            return
+        symbols = [el.symbol for el in struct.composition.elements]
+        sym, ok = QInputDialog.getItem(self, "DFT+U", "Species:", symbols, 0, False)
+        if not ok or not sym:
+            return
+        manifold = ""
+        files = self._pseudo_files_safe()
+        if sym in files:
+            try:
+                manifold = default_hubbard_manifold(files[sym]) or ""
+            except Exception:
+                manifold = ""
+        manifold, ok = QInputDialog.getText(
+            self, "DFT+U", f"Manifold for {sym} (principal number + l, e.g. 5d):", text=manifold
+        )
+        if not ok or not manifold.strip():
+            return
+        u, ok = QInputDialog.getDouble(self, "DFT+U", f"U for {sym}-{manifold} (eV):", 2.0, 0.0, 20.0, 2)
+        if not ok:
+            return
+        row = self.table_hubbard.rowCount()
+        self.table_hubbard.insertRow(row)
+        for col, val in enumerate((sym, manifold.strip().lower(), f"{u:g}")):
+            self.table_hubbard.setItem(row, col, QTableWidgetItem(val))
+
+    def _hubbard_remove_clicked(self):
+        row = self.table_hubbard.currentRow()
+        if row < 0:
+            row = self.table_hubbard.rowCount() - 1
+        if row >= 0:
+            self.table_hubbard.removeRow(row)
+
+    def _hubbard_entries(self) -> list[HubbardU]:
+        out = []
+        for row in range(self.table_hubbard.rowCount()):
+            cells = [self.table_hubbard.item(row, c) for c in range(3)]
+            if any(c is None or not c.text().strip() for c in cells):
+                continue
+            try:
+                out.append(HubbardU(cells[0].text().strip(), cells[1].text().strip().lower(), float(cells[2].text())))
+            except ValueError:
+                raise ValueError(f"Hubbard row {row + 1}: U must be a number.")
+        return out
+
+    def _build_extras(self, magnetic: MagneticSpec) -> QEExtras:
+        """QEExtras from the UI; validates manifolds against the UPF files."""
+        hubbard = self._hubbard_entries()
+        files = self._pseudo_files_safe()
+        for h in hubbard:
+            base = magnetic.base_symbol(h.species)
+            if base in files:
+                h.manifold = resolve_hubbard_manifold(files[base], h.manifold)
+        return QEExtras(
+            assume_isolated_2d=self.chk_2d.isChecked(),
+            hubbard=hubbard,
+            gate=self._build_gate_spec() if self.chk_gate.isChecked() else None,
+        )
+
+    def suggest_nbnd(self):
+        struct = self.engine.crystal_structure
+        if struct is None:
+            QMessageBox.warning(self, "No structure", "Load a crystal first.")
+            return
+        files = self._pseudo_files_safe()
+        if not files:
+            QMessageBox.warning(self, "No pseudopotentials", "No UPF files found for this structure.")
+            return
+        try:
+            n_e = valence_electrons(struct, files)
+        except Exception as exc:
+            QMessageBox.critical(self, "nbnd", f"Could not read z_valence: {exc}")
+            return
+        spinor = self._magnetic_mode() in ("noncolin", "soc")
+        nbnd = nbnd_suggestion(n_e, spinor=spinor)
+        self.spin_nbnd.setValue(nbnd)
+        occ = n_e if spinor else n_e / 2.0
+        QMessageBox.information(
+            self,
+            "nbnd suggestion",
+            f"{n_e:g} valence electrons per cell -> {occ:g} occupied "
+            f"{'spinor ' if spinor else ''}bands.\nnbnd set to {nbnd} (occupied + 20 % + 4).",
+        )
 
     def _sync_pw_backend_ui(self, _index=None):
         use_gpu = self.combo_pw_backend.currentData() == "gpu"
@@ -804,6 +1069,9 @@ class QEGeneratorPanel(QWidget):
         vdw_dft_d3: bool,
         is_mlwf: bool,
         geometry: str,
+        extras: QEExtras | None = None,
+        magnetic: MagneticSpec | None = None,
+        bands: dict | None = None,
     ) -> None:
         """Write structure_template.cif + tensorspec_relax_meta.json for remote pipeline."""
         os.makedirs(out_dir, exist_ok=True)
@@ -825,6 +1093,9 @@ class QEGeneratorPanel(QWidget):
             "vdw_dft_d3": vdw_dft_d3,
             "mlwf": is_mlwf,
             "calculation": calc_map.get(geometry, "scf"),
+            "extras": extras.to_meta() if extras is not None else None,
+            "magnetic": dataclasses.asdict(magnetic) if magnetic is not None else None,
+            "bands": bands,
         }
         meta_path = os.path.join(out_dir, "tensorspec_relax_meta.json")
         with open(meta_path, "w", encoding="utf-8") as f:
@@ -954,6 +1225,29 @@ class QEGeneratorPanel(QWidget):
 
         try:
             magnetic = self._build_magnetic_spec()
+            extras = self._build_extras(magnetic)
+            if extras.hubbard and not magnetic.use_soc:
+                try:
+                    check_hubbard_pseudos(
+                        extras.hubbard, qe_gen.pseudo_files(magnetic), lspinorb=False
+                    )
+                except ValueError as exc:
+                    reply = QMessageBox.question(
+                        self,
+                        "DFT+U needs SOC with FR pseudopotentials",
+                        f"{exc}\n\nSwitch the magnetic mode to 'Noncollinear + SOC' now?",
+                        QMessageBox.Yes | QMessageBox.No,
+                    )
+                    if reply != QMessageBox.Yes:
+                        return
+                    idx = self.combo_magnetic.findData("soc")
+                    self.combo_magnetic.setCurrentIndex(idx)
+                    magnetic = self._build_magnetic_spec()
+                    extras = self._build_extras(magnetic)
+            if extras.assume_isolated_2d:
+                warn = check_2d_cell(self.engine.crystal_structure)
+                if warn:
+                    QMessageBox.warning(self, "2D cutoff geometry", warn)
             is_soc_enabled = magnetic.use_soc
             use_gpu, cuda_devices, pw_ranks, wan_ranks, _slurm_ntasks = self._pw_backend_flags()
             if use_gpu and magnetic.mode in ("noncolin", "soc"):
@@ -976,6 +1270,8 @@ class QEGeneratorPanel(QWidget):
                 vdw_dft_d3=vdw_dft_d3,
                 is_mlwf=is_mlwf,
                 geometry=geometry,
+                extras=extras,
+                magnetic=magnetic,
             )
 
             qe_gen.write_scf_input(
@@ -986,6 +1282,7 @@ class QEGeneratorPanel(QWidget):
                 use_gpu=use_gpu,
                 vdw_dft_d3=vdw_dft_d3,
                 magnetic=magnetic,
+                extras=extras,
             )
             qe_gen.write_nscf_input(
                 out_dir,
@@ -996,13 +1293,17 @@ class QEGeneratorPanel(QWidget):
                 use_gpu=use_gpu,
                 vdw_dft_d3=vdw_dft_d3,
                 magnetic=magnetic,
+                extras=extras,
             )
 
             if relax_enabled:
                 relax_calc = "relax" if geometry == "relax_ions" else "vc-relax"
                 selective_mode = self.combo_selective.currentData()
                 if_pos = build_if_pos_mask(
-                    self.engine.crystal_structure, selective_mode
+                    self.engine.crystal_structure,
+                    selective_mode,
+                    ref_layer=int(self.spin_selective_layer.value()),
+                    species=self.combo_selective_species.currentText() or None,
                 )
                 qe_gen.write_relax_input(
                     out_dir,
@@ -1014,6 +1315,7 @@ class QEGeneratorPanel(QWidget):
                     calculation=relax_calc,
                     if_pos=if_pos,
                     magnetic=magnetic,
+                    extras=extras,
                 )
 
             qe_gen.write_wannier90_input(
