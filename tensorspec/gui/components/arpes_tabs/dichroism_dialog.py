@@ -91,6 +91,7 @@ class DichroismDialog(QDialog):
         self.resize(1100, 720)
         self._result = None
         self._inputs = None
+        self._auto_base = ""              # the last suggested base name (overwritten until edited by hand)
 
         root = QVBoxLayout(self)
         box = QGroupBox("Inputs (2-D cuts, same E and k axes)")
@@ -263,11 +264,13 @@ class DichroismDialog(QDialog):
         return ok
 
     def _suggest_base(self):
-        if self.edit_base.text().strip():
+        """Base name from the first input (its CP / CD suffix stripped) unless typed by hand."""
+        if self.edit_base.text().strip() not in ("", self._auto_base):
             return
         key = self.cmb_a.currentData()
         if key:
-            self.edit_base.setText(re.sub(r"[_\-\s]*(CP|CM|CD|SUM|plus|minus)$", "", str(key[0]), flags=re.I) or str(key[0]))
+            self._auto_base = re.sub(r"[_\-\s]*(CP|CM|CD|SUM|plus|minus)$", "", str(key[0]), flags=re.I) or str(key[0])
+            self.edit_base.setText(self._auto_base)
 
     def options(self) -> dict:
         lo, hi = sorted((float(self.spin_emin.value()), float(self.spin_emax.value())))
