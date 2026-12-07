@@ -16,7 +16,8 @@ from tensorspec.core.workspace import global_workspace
 # Import the isolated UI components
 from tensorspec.gui.components.dft_panels import TightBindingPanel
 from tensorspec.gui.components.qe_generator_panel import QEGeneratorPanel
-from tensorspec.plotting.backends.qe_bands_matplotlib import draw_planar_potential, draw_qe_bands
+from tensorspec.plotting.backends.qe_bands_matplotlib import draw_arpes_map, draw_planar_potential, draw_qe_bands
+from tensorspec.gui.components.qe_arpes_panel import QEArpesPanel
 from tensorspec.gui.components.sprkkr_panels import SPRKKRDftPanel
 from tensorspec.core.dft.tb_remote_client import (
     TBCancelled,
@@ -292,6 +293,17 @@ class DFTSuite(QWidget):
         ):
             tb_layout.addWidget(btn)
         self.left_tabs.addTab(tab_tb, "Tight Binding")
+
+        # --- Tab 4: ARPES from QE projections (B2) ---
+        self.qe_arpes_panel = QEArpesPanel(self.engine, self.qe_panel)
+        arpes_scroll = QScrollArea()
+        arpes_scroll.setWidgetResizable(True)
+        arpes_scroll.setWidget(self.qe_arpes_panel)
+        self.left_tabs.addTab(arpes_scroll, "ARPES from QE (B2)")
+        self.qe_arpes_panel.maps_ready.connect(self.plot_qe_arpes_map)
+        self.qe_panel.workfunction_loaded.connect(
+            lambda payload: self.qe_arpes_panel.set_work_function(payload["wf"].work_function_ev)
+        )
 
         left_layout.addWidget(self.left_tabs)
 
@@ -1493,6 +1505,14 @@ class DFTSuite(QWidget):
             "qe_fat_bands": payload.get("fat"),
         }
         self._stash_qe_bands_for_push(run["k_dist"], run["E"], fermi, None)
+
+    def plot_qe_arpes_map(self, payload: dict):
+        """Draw a B2 polarization map (from the ARPES-from-QE tab) on the canvas."""
+        self.figure.clear()
+        self.ax = self.figure.add_subplot(111)
+        draw_arpes_map(self.ax, payload["k"], payload["E"], payload["map"], title=payload.get("title"),
+                       diverging=payload.get("diverging", False))
+        self.canvas.draw()
 
     def plot_qe_planar_potential(self, payload: dict):
         """Draw the planar-averaged potential (work function readout) on the canvas."""

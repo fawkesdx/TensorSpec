@@ -2,6 +2,7 @@ import numpy as np
 from tensorspec.core.arpes.one_step.chinook_wrapper import ChinookWrapper
 from tensorspec.core.arpes.three_step import ThreeStepWrapper
 from tensorspec.core.arpes.one_step.kkr_wrapper import KKRWrapper
+from tensorspec.core.arpes.one_step.qe_proj_wrapper import QEProjARPESWrapper
 
 class ARPESEngineRouter:
     """
@@ -14,8 +15,8 @@ class ARPESEngineRouter:
         self.engine_b1 = ChinookWrapper()
         self.engine_a = ThreeStepWrapper()
         
-        # Placeholders for future hierarchical engine implementations      
-        # self.engine_b2 = KMapWrapper()         
+        # B2: polarization ARPES from QE projwfc.x projections (DFT suite tab "ARPES from QE")
+        self.engine_b2 = QEProjARPESWrapper()
         self.engine_b3 = KKRWrapper()  
 
     def run_simulation(self, model_choice, crystal_data, experiment_kwargs):
@@ -33,7 +34,16 @@ class ARPESEngineRouter:
             # Route to the Phenomenological Three-Step Model (Moser framework)
             return self.engine_a.run_simulation(crystal_data, experiment_kwargs)
         elif model_choice == 'B2':
-            raise NotImplementedError("kMap Tomography (Option B2) is not yet implemented.")
+            # Needs the QE run: crystal_data['structure'], ['proj_path' or 'proj'], ['upf'].
+            if not all(key in crystal_data for key in ("structure", "upf")) or not (
+                "proj_path" in crystal_data or "proj" in crystal_data
+            ):
+                raise NotImplementedError(
+                    "Option B2 (ARPES from QE projections) needs a QE bands + projwfc run: "
+                    "crystal_data must hold 'structure', 'upf' and 'proj_path' (atomic_proj.xml). "
+                    "Use the DFT suite tab 'ARPES from QE (B2)'."
+                )
+            return self.engine_b2.run_simulation(crystal_data, experiment_kwargs)
         elif model_choice == 'B3':
             # Route to the true Ab-Initio Multiple Scattering Model
             return self.engine_b3.run_simulation(crystal_data, experiment_kwargs)

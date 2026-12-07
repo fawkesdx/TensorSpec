@@ -61,7 +61,8 @@ tensorspec/
 │   │   └── one_step/         # Option B: Advanced 1-step solver submodules
 │   │       ├── __init__.py
 │   │       ├── chinook_wrapper.py  # B1: Chinook TB + free-electron final state
-│   │       ├── kmap_solver.py      # B2: Plane-wave FFT from real-space DFT orbitals (planned)
+│   │       ├── qe_proj_arpes.py    # B2: polarization ARPES from QE projwfc projections (spinor basis, final states, checks)
+│   │       ├── qe_proj_wrapper.py  # B2 route: run_simulation(crystal_data, kwargs) -> maps + TensorData
 │   │       └── kkr_wrapper.py      # B3: SPR-KKR kkrspec / oscarpes
 │   ├── peem/                 # PEEM math (no Qt)
 │   │   ├── engine.py         # Pairing, drift, channel separation orchestration helpers
@@ -87,7 +88,7 @@ tensorspec/
 │   │   ├── matplotlib_engine.py # Safe CPU rendering for 1D lines & static 2D maps (+ draw_cut_with_tracks / draw_line_fit)
 │   │   ├── pyvista_engine.py    # Fast GPU rendering for 3D crystal structures & volumes
 │   │   ├── pyqtgraph_engine.py  # High-speed real-time 2D image rendering (optional)
-│   │   ├── qe_bands_matplotlib.py      # Ab-initio band plot (fat bands, spin-z, ticks) + planar potential V(z)
+│   │   ├── qe_bands_matplotlib.py      # Ab-initio band plot (fat bands, spin-z, ticks), planar potential V(z), B2 ARPES map
 │   │   ├── raman_matplotlib_engine.py  # Raman figure style + shared map helpers
 │   │   └── raman_views/         # One renderer module per Raman tab
 │   ├── viewers/               # Reusable Qt widgets for suites to embed (where present)
@@ -103,7 +104,7 @@ tensorspec/
     ├── components/           # Reusable, isolated UI panels
     │   ├── __init__.py
     │   ├── crystal_panel.py      # Crystal View tab body: Structure | Camera | Export sub-tabs
-    │   ├── dft_panels.py / qe_generator_panel.py / sprkkr_panels.py / charge_transfer_dialog.py
+    │   ├── dft_panels.py / qe_generator_panel.py / sprkkr_panels.py / charge_transfer_dialog.py / qe_arpes_panel.py
     │   ├── arpes_panel.py
     │   ├── arpes_tabs/            # peakfit_explorer_panel.py (ARPES suite tab 3: Peak-fit Explorer)
     │   ├── peem_panel.py / xas_panel.py  # PEEM: Load/Pair/Drift/BG/Map(PCD·PLD)/Sum Rule; Frame=DataViewer

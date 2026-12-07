@@ -108,3 +108,24 @@ def draw_planar_potential(ax, wf, *, title: str | None = None):
     if title:
         ax.set_title(title)
     ax.legend(loc="best", frameon=False, fontsize=8)
+
+
+def draw_arpes_map(ax, k, E, img, *, title: str | None = None, diverging: bool = False, cmap=None):
+    """I(E, k) map (rows = E, columns = k) with E_F line; symmetric colour range for dichroism."""
+    k = np.asarray(k, float)
+    E = np.asarray(E, float)
+    img = np.asarray(img, float)
+    if diverging:
+        vmax = float(np.nanmax(np.abs(img))) or 1.0
+        kw = dict(cmap=cmap or "RdBu_r", vmin=-vmax, vmax=vmax)
+    else:
+        kw = dict(cmap=cmap or "inferno", vmin=0.0, vmax=float(np.nanmax(img)) or 1.0)
+    im = ax.imshow(img, origin="lower", aspect="auto", extent=[k.min(), k.max(), E.min(), E.max()],
+                   interpolation="nearest", **kw)
+    ax.axhline(0.0, color="w" if not diverging else "k", linestyle="--", linewidth=0.8)
+    ax.set_xlabel("k (1/Å)")
+    ax.set_ylabel(r"E $-$ E$_F$ (eV)")
+    if title:
+        ax.set_title(title)
+    ax.figure.colorbar(im, ax=ax, fraction=0.04, pad=0.02)
+    return im
