@@ -506,6 +506,17 @@ class DFTSuite(QWidget):
                 self.qe_panel.refresh_for_structure()
             except Exception as exc:
                 print(f"WARN: QE panel refresh failed: {exc}", flush=True)
+            meta = global_workspace.crystal_structure_meta(target)
+            if meta.get("relax"):
+                idx = self.qe_panel.combo_geometry.findData("relax_ions")
+                if idx >= 0:
+                    self.qe_panel.combo_geometry.setCurrentIndex(idx)
+                QMessageBox.information(
+                    self, "Relax requested",
+                    f"'{target}' was sent from the Crystal suite for relaxation: the QE panel is set to\n"
+                    "'Relax ions (fixed cell)'. Generate + run, then 'Push relaxed structure to workspace'\n"
+                    "and load it back in the Crystal suite (Stack tab → Load relaxed from workspace).",
+                )
             hopping = self.engine.get_default_hopping(formula)
             
             self.active_hopping_keys = list(hopping.keys())

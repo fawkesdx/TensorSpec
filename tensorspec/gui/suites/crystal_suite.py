@@ -5,12 +5,16 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
                                QComboBox, QColorDialog, QTabWidget, QCheckBox, 
                                QGroupBox, QGridLayout, QSlider, QSplitter, 
                                QInputDialog, QMessageBox, QFrame, QScrollArea,
-                               QDialog, QDialogButtonBox, QSizePolicy)
+                               QDialog, QDialogButtonBox, QSizePolicy,
+                               QTableWidget, QTableWidgetItem, QAbstractItemView)
 from PySide6.QtCore import Qt
 from pymatgen.core import Structure
 
 # Clean modular imports from our established architecture
 from tensorspec.core.crystallography import CrystalEngine
+from tensorspec.core.commensurate import (
+    build_commensurate_stack, find_commensurate_supercells, layer_thickness, rigid_layer_centres,
+)
 from tensorspec.core.bernevig_twist import classify_bravais
 from tensorspec.core.workspace import global_workspace
 import platform
@@ -86,6 +90,15 @@ class StackLayerRow(QFrame):
         }
 
 
+def _push_struct(suite, name: str, struct) -> None:
+    """Workspace push; carries the relax hint only when 'Relax in DFT suite' set it."""
+    meta = getattr(suite, "_push_meta", None)
+    if meta:
+        global_workspace.push_crystal_structure(name, struct, meta=meta)
+    else:
+        global_workspace.push_crystal_structure(name, struct)
+
+
 class CrystalViewerSuite(QWidget):
     """
     Main Crystal Suite UI Controller.
@@ -103,6 +116,9 @@ class CrystalViewerSuite(QWidget):
         self.workspace = workspace_manager
         
         self.current_structure = None
+        self._push_meta = None
+        self._commensurate_stack = None
+        self._comm_results = []
         self.active_supercell = None
         self.active_colors = CPK_COLORS.copy()
         self.stack_layer_rows = []
@@ -380,6 +396,99 @@ class CrystalViewerSuite(QWidget):
         bernevig_layout.addWidget(self.btn_bernevig, 4, 0, 1, 2)
         layout.addWidget(bernevig_group)
 
+        # --- Commensurate supercell for layers with different lattices (overlayer strained) ---
+        comm_group = QGroupBox("Commensurate supercell (different lattices)")
+        comm_layout = QGridLayout(comm_group)
+        comm_layout.addWidget(QLabel("Reference (unstrained):"), 0, 0)
+        self.combo_comm_ref = QComboBox()
+        comm_layout.addWidget(self.combo_comm_ref, 0, 1)
+        comm_layout.addWidget(QLabel("Overlayer (strained):"), 0, 2)
+        self.combo_comm_over = QComboBox()
+        comm_layout.addWidget(self.combo_comm_over, 0, 3)
+        comm_layout.addWidget(QLabel("Max strain (%):"), 1, 0)
+        self.spin_comm_strain = QDoubleSpinBox()
+        self.spin_comm_strain.setRange(0.01, 20.0)
+        self.spin_comm_strain.setDecimals(2)
+        self.spin_comm_strain.setValue(2.0)
+        comm_layout.addWidget(self.spin_comm_strain, 1, 1)
+        comm_layout.addWidget(QLabel("Max atoms:"), 1, 2)
+        self.spin_comm_atoms = QSpinBox()
+        self.spin_comm_atoms.setRange(2, 5000)
+        self.spin_comm_atoms.setValue(400)
+        comm_layout.addWidget(self.spin_comm_atoms, 1, 3)
+        comm_layout.addWidget(QLabel("Max cells ref / over:"), 2, 0)
+        self.spin_comm_det_ref = QSpinBox()
+        self.spin_comm_det_ref.setRange(1, 100)
+        self.spin_comm_det_ref.setValue(12)
+        comm_layout.addWidget(self.spin_comm_det_ref, 2, 1)
+        self.spin_comm_det_over = QSpinBox()
+        self.spin_comm_det_over.setRange(1, 400)
+        self.spin_comm_det_over.setValue(60)
+        comm_layout.addWidget(self.spin_comm_det_over, 2, 2)
+        self.btn_comm_search = QPushButton("🔍 Search")
+        self.btn_comm_search.setToolTip(
+            "Enumerate integer supercells of both layers (Hermite normal form, reduced bases) and keep\n"
+            "those that share an in-plane cell within the strain limit. Only the overlayer is strained."
+        )
+        self.btn_comm_search.clicked.connect(self.handle_commensurate_search)
+        comm_layout.addWidget(self.btn_comm_search, 2, 3)
+        self.table_comm = QTableWidget(0, 7)
+        self.table_comm.setHorizontalHeaderLabels(["ref ×", "over ×", "atoms", "ε1 %", "ε2 %", "twist °", "cell (Å, Å, °)"])
+        self.table_comm.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table_comm.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table_comm.setMinimumHeight(140)
+        comm_layout.addWidget(self.table_comm, 3, 0, 1, 4)
+        comm_layout.addWidget(QLabel("Face-to-face gap (Å):"), 4, 0)
+        self.spin_comm_gap = QDoubleSpinBox()
+        self.spin_comm_gap.setRange(0.5, 20.0)
+        self.spin_comm_gap.setDecimals(2)
+        self.spin_comm_gap.setValue(3.4)
+        comm_layout.addWidget(self.spin_comm_gap, 4, 1)
+        self.btn_comm_build = QPushButton("🧱 Build stack from selected")
+        self.btn_comm_build.setToolTip("Tile both layers, strain the overlayer onto the reference supercell and render.")
+        self.btn_comm_build.clicked.connect(self.handle_build_commensurate)
+        comm_layout.addWidget(self.btn_comm_build, 4, 2, 1, 2)
+        self.lbl_comm = QLabel("—")
+        self.lbl_comm.setWordWrap(True)
+        comm_layout.addWidget(self.lbl_comm, 5, 0, 1, 4)
+        layout.addWidget(comm_group)
+        self._comm_results = []
+        self._commensurate_stack = None
+
+        # --- Rigid interlayer spacing (sets each row's z centre) ---
+        gap_group = QGroupBox("Rigid interlayer spacing")
+        gap_layout = QHBoxLayout(gap_group)
+        gap_layout.addWidget(QLabel("Gap (Å):"))
+        self.spin_rigid_gap = QDoubleSpinBox()
+        self.spin_rigid_gap.setRange(0.1, 50.0)
+        self.spin_rigid_gap.setDecimals(2)
+        self.spin_rigid_gap.setValue(3.4)
+        gap_layout.addWidget(self.spin_rigid_gap)
+        self.combo_rigid_mode = QComboBox()
+        self.combo_rigid_mode.addItem("face-to-face", "face")
+        self.combo_rigid_mode.addItem("centre-to-centre", "centre")
+        gap_layout.addWidget(self.combo_rigid_mode)
+        self.btn_rigid_apply = QPushButton("Apply to layer z")
+        self.btn_rigid_apply.setToolTip("Move every layer above the first so adjacent layers sit at this separation.")
+        self.btn_rigid_apply.clicked.connect(self.handle_rigid_spacing)
+        gap_layout.addWidget(self.btn_rigid_apply)
+        layout.addWidget(gap_group)
+
+        # --- DFT relaxation round trip through the workspace ---
+        relax_row = QHBoxLayout()
+        self.btn_relax_dft = QPushButton("⚙️ Relax in DFT suite")
+        self.btn_relax_dft.setToolTip(
+            "Push the stack (or the built commensurate cell) to the workspace flagged for relaxation;\n"
+            "the DFT suite presets 'Relax ions' when it is loaded there."
+        )
+        self.btn_relax_dft.clicked.connect(self.handle_relax_in_dft)
+        relax_row.addWidget(self.btn_relax_dft)
+        self.btn_load_relaxed = QPushButton("⬇ Load relaxed from workspace")
+        self.btn_load_relaxed.setToolTip("Pull a structure pushed back by the DFT suite (qe_relaxed_*) into the viewer and the stack.")
+        self.btn_load_relaxed.clicked.connect(self.handle_load_relaxed)
+        relax_row.addWidget(self.btn_load_relaxed)
+        layout.addLayout(relax_row)
+
         self.btn_moire = QPushButton("🌀 Calculate Moiré Superlattice")
         self.btn_moire.setStyleSheet("background-color: #8A2BE2; color: white; font-weight: bold; padding: 6px;")
         self.btn_moire.clicked.connect(self.handle_moire)
@@ -503,6 +612,21 @@ class CrystalViewerSuite(QWidget):
         
     def push_current_to_workspace(self):
         """Push Tab 1 structure, or rebuild DFT-ready cell from Tab 3 stack rows."""
+        comm = getattr(self, "_commensurate_stack", None)
+        # Commensurate cell built in the Stack tab: push it as is (rows describe its parents).
+        if comm is not None and getattr(self, "current_structure", None) is comm:
+            default_name = getattr(self, "current_filename", "Commensurate_Stack")
+            name, ok = QInputDialog.getText(
+                self, "Workspace Export", "Enter a variable name for this structure:", text=default_name
+            )
+            if ok and name:
+                _push_struct(self, name, comm)
+                QMessageBox.information(
+                    self, "Success",
+                    f"Commensurate structure '{name}' ({len(comm)} atoms) sent to Global Workspace.\n"
+                    "Load it in the DFT Suite.",
+                )
+            return
         # Non-stack path: Tab 1 / no hetero rows
         if not getattr(self, "stack_layer_rows", None):
             if getattr(self, "current_structure", None) is None:
@@ -513,7 +637,7 @@ class CrystalViewerSuite(QWidget):
                 self, "Workspace Export", "Enter a variable name for this structure:", text=default_name
             )
             if ok and name:
-                global_workspace.push_crystal_structure(name, self.current_structure)
+                _push_struct(self, name, self.current_structure)
                 QMessageBox.information(
                     self, "Success",
                     f"Structure '{name}' sent to Global Workspace!\nYou can now load it in the DFT or ARPES Suites.",
@@ -634,7 +758,7 @@ class CrystalViewerSuite(QWidget):
         if not (ok and name):
             return
 
-        global_workspace.push_crystal_structure(name, dft_struct)
+        _push_struct(self, name, dft_struct)
         a, b, c = dft_struct.lattice.a, dft_struct.lattice.b, dft_struct.lattice.c
         QMessageBox.information(
             self,
@@ -643,6 +767,152 @@ class CrystalViewerSuite(QWidget):
             f"Cell a={a:.3f} Å, b={b:.3f} Å, c={c:.3f} Å (vacuum={vacuum:.1f} Å).\n"
             f"Load it in the DFT Suite — not the 500 Å viewer canvas.",
         )
+
+    # ---------------- Stack tab: commensurate cells, rigid spacing, relax round trip ----------------
+    def _layer_names(self) -> list[str]:
+        return [
+            row.lbl_name.text().replace("<b>", "").replace("</b>", "") for row in self.stack_layer_rows
+        ]
+
+    def _refresh_layer_combos(self):
+        if not hasattr(self, "combo_comm_ref"):
+            return
+        names = self._layer_names()
+        for combo, default in ((self.combo_comm_ref, 0), (self.combo_comm_over, 1)):
+            cur = combo.currentIndex()
+            had_pair = combo.count() >= 2  # keep a user choice only once two layers existed
+            combo.blockSignals(True)
+            combo.clear()
+            for i, n in enumerate(names):
+                combo.addItem(f"{i + 1}: {n}", i)
+            if names:
+                keep = had_pair and 0 <= cur < len(names)
+                combo.setCurrentIndex(cur if keep else min(default, len(names) - 1))
+            combo.blockSignals(False)
+
+    def handle_commensurate_search(self):
+        rows = self.stack_layer_rows
+        if len(rows) < 2:
+            QMessageBox.information(self, "Commensurate search", "Add at least two layers to the stack first.")
+            return
+        i_ref = self.combo_comm_ref.currentData()
+        i_over = self.combo_comm_over.currentData()
+        if i_ref is None or i_over is None or i_ref == i_over:
+            QMessageBox.information(self, "Commensurate search", "Pick two different layers (reference and overlayer).")
+            return
+        try:
+            self._comm_results = find_commensurate_supercells(
+                rows[i_ref].struct,
+                rows[i_over].struct,
+                max_strain_pct=float(self.spin_comm_strain.value()),
+                max_atoms=int(self.spin_comm_atoms.value()),
+                max_det_ref=int(self.spin_comm_det_ref.value()),
+                max_det_over=int(self.spin_comm_det_over.value()),
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Commensurate search failed", str(exc))
+            return
+        self.table_comm.setRowCount(0)
+        for m in self._comm_results:
+            r = self.table_comm.rowCount()
+            self.table_comm.insertRow(r)
+            vals = [
+                str(m.det_ref), str(m.det_over), str(m.n_atoms),
+                f"{m.strain_principal_pct[0]:+.2f}", f"{m.strain_principal_pct[1]:+.2f}",
+                f"{m.twist_deg:+.1f}", f"{m.cell[0]:.2f}, {m.cell[1]:.2f}, {m.cell[2]:.1f}",
+            ]
+            for c, v in enumerate(vals):
+                self.table_comm.setItem(r, c, QTableWidgetItem(v))
+        self.table_comm.resizeColumnsToContents()
+        if self._comm_results:
+            self.table_comm.selectRow(0)
+            self.lbl_comm.setText(f"{len(self._comm_results)} cells within {self.spin_comm_strain.value():.2f} %. " + self._comm_results[0].describe())
+        else:
+            self.lbl_comm.setText("No commensurate cell within the limits; raise max strain / atoms / cells.")
+
+    def _selected_commensurate(self):
+        sel = self.table_comm.selectionModel().selectedRows() if self.table_comm.selectionModel() else []
+        if not sel or not self._comm_results:
+            return None
+        idx = sel[0].row()
+        return self._comm_results[idx] if 0 <= idx < len(self._comm_results) else None
+
+    def handle_build_commensurate(self):
+        m = self._selected_commensurate()
+        if m is None:
+            QMessageBox.information(self, "Commensurate stack", "Search first and select a row.")
+            return
+        rows = self.stack_layer_rows
+        i_ref, i_over = self.combo_comm_ref.currentData(), self.combo_comm_over.currentData()
+        try:
+            stack = build_commensurate_stack(
+                rows[i_ref].struct, rows[i_over].struct, m,
+                gap_ang=float(self.spin_comm_gap.value()),
+                vacuum_ang=float(self.spin_stack_vacuum.value()),
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Commensurate stack failed", str(exc))
+            return
+        self._commensurate_stack = stack
+        self.current_structure = stack
+        self.current_filename = "Commensurate_Stack"
+        tags = sorted(set(stack.site_properties.get("layer_tag", [])))
+        for el in tags:
+            base = el.split("_")[0]
+            if el not in self.active_colors:
+                self.active_colors[el] = CPK_COLORS.get(base, "#008080")
+        self.tab_view.build_color_panel(tags)
+        self.refresh_render()
+        if hasattr(self.renderer, "set_camera_preset"):
+            self.renderer.set_camera_preset("z")
+        self.lbl_comm.setText(
+            f"Built {len(stack)} atoms: " + m.describe() + "  — Push to workspace / Relax in DFT suite uses this cell."
+        )
+
+    def handle_rigid_spacing(self):
+        rows = self.stack_layer_rows
+        if len(rows) < 2:
+            return
+        thick = [layer_thickness(r.struct) for r in rows]
+        z = rigid_layer_centres(
+            thick, float(self.spin_rigid_gap.value()),
+            mode=self.combo_rigid_mode.currentData() or "face", z0=float(rows[0].spin_z.value()),
+        )
+        for r, zi in zip(rows, z):
+            r.spin_z.setValue(zi)
+        self.lbl_moire.setText("Layer z centres: " + ", ".join(f"{v:.2f}" for v in z) + " Å")
+
+    def handle_relax_in_dft(self):
+        self._push_meta = {"relax": True}
+        try:
+            self.push_current_to_workspace()
+        finally:
+            self._push_meta = None
+
+    def handle_load_relaxed(self):
+        names = global_workspace.list_crystal_structures()
+        if not names:
+            QMessageBox.information(self, "Load relaxed", "No structures in the workspace yet.")
+            return
+        names = sorted(names, key=lambda n: (not n.startswith("qe_relaxed_"), n))
+        name, ok = QInputDialog.getItem(self, "Load relaxed structure", "Workspace structure:", names, 0, False)
+        if not (ok and name):
+            return
+        struct = global_workspace.pull_crystal_structure(name)
+        if struct is None:
+            QMessageBox.warning(self, "Load relaxed", f"'{name}' is not a crystal structure.")
+            return
+        self.current_structure = struct
+        self.current_filename = name
+        self._commensurate_stack = None
+        elements = sorted({s.specie.symbol for s in struct})
+        for el in elements:
+            if el not in self.active_colors:
+                self.active_colors[el] = CPK_COLORS.get(el, "#008080")
+        self.tab_view.build_color_panel(elements)
+        self.refresh_render()
+        self.append_stack_layer(name, struct)
+        self.lbl_moire.setText(f"Loaded '{name}' ({len(struct)} atoms) into the viewer and as a stack layer.")
 
     def handle_add_template(self):
         name = self.combo_tpl.currentText()
@@ -817,6 +1087,7 @@ class CrystalViewerSuite(QWidget):
         
         self.scroll_layout.addWidget(row)
         self.stack_layer_rows.append(row)
+        self._refresh_layer_combos()
         
         for el in set([s.specie.symbol for s in struct]):
             if el not in self.active_colors: self.active_colors[el] = CPK_COLORS.get(el, "#008080")
@@ -825,6 +1096,7 @@ class CrystalViewerSuite(QWidget):
         self.scroll_layout.removeWidget(row_widget)
         row_widget.deleteLater()
         self.stack_layer_rows.remove(row_widget)
+        self._refresh_layer_combos()
 
     def _sync_stack_builder_ui(self, *_args):
         bernevig = (self.combo_stack_builder.currentData() or "plain") == "bernevig"

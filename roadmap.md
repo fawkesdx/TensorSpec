@@ -7,7 +7,7 @@ Grand App
 	- Tab layout (left panel, 2026-10): **View** | **CDW** | **Stack** | **BZ**
 		- **View** (`gui/components/crystal_panel.py` `TabViewEdit`): sub-tabs Structure (CIF/load, backend, geometry, styles, eraser, colors, Render) | Camera (projection, presets, az/el, hkl align, cut plane) | Export (3ds Max/Blender, high-res image, CIF)
 		- **CDW**: wavevector / amplitude / phase modulator
-		- **Stack**: 2D templates, bulk exfoliator, layer rows; builder Plain (native lattices) | Bernevig (homobilayer twist); Push never auto-strains (Bernevig opt-in dialog only); moiré period report on Plain (scrollable)
+		- **Stack**: 2D templates, bulk exfoliator, layer rows; builder Plain (native lattices) | Bernevig (homobilayer twist); Push never auto-strains (Bernevig opt-in dialog only); moiré period report on Plain (scrollable); commensurate-supercell search for different lattices (overlayer strained only), rigid interlayer spacing, Relax-in-DFT-suite round trip
 		- **BZ**: bulk / surface Brillouin zone + export to workspace
 	- [x] **Refactor Architectural Modularity:** Decouple monolithic `crystal_viewer.py` into modular architecture (`core/crystallography.py`, `plotting/pyvista_engine.py`, `plotting/matplotlib_engine.py`, and `gui/components/crystal_panel.py`).
 	- [x] File loader panel & "Draw" button.
@@ -24,6 +24,7 @@ Grand App
 	- [x] Brillouin Zone Engine: Bulk BZ, Cleaving surface BZ, kz slicing, and surface termination projections. (**BZ** tab: Wigner-Seitz cell, hovering surface plane, native export.)
 	- [x] View-panel de-crowding: Structure / Camera / Export sub-tabs + wider left splitter (avoids squeezed controls).
 	- [x] Stack tab: single outer scroll (no nested layer scrollbar).
+	- [x] Heterostructure tools for different lattices (`core/commensurate.py`, Stack tab): integer-supercell search (Hermite normal form + reduced bases, polar-decomposed strain of the overlayer only, per-axis / principal strain, residual twist, atom count; validation 5×2 WTe2 + 7×3 rect. graphene = +1.28 / −1.11 %), build the strained stack at a face-to-face gap, rigid interlayer-spacing tool (face-to-face / centre-to-centre), "Relax in DFT suite" (workspace push flagged `relax`, DFT suite presets Relax ions) and "Load relaxed from workspace" (pulls `qe_relaxed_*` back into the viewer / stack).
 	- [ ] ML Interatomic Potential (MLIP) Relaxation: Fast real-space atomic force relaxation for stacked/cleaved heterostructures (CHGNet / M3GNet integration via matgl).
 - DFT Suite
 	- [x] Establish Data Pipeline: Pull crystal structure from `workspace.py` (drawn from Crystal Viewer Suite) to perform bulk band structure calculations.

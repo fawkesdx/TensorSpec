@@ -17,15 +17,23 @@ class WorkspaceManager:
         self.project_dir = Path.cwd() / "TensorSpec_Workspace"
         self.project_dir.mkdir(parents=True, exist_ok=True)
 
-    def push_crystal_structure(self, name, basis_vectors):
+    def push_crystal_structure(self, name, basis_vectors, meta=None):
         """
         Stores a parsed crystal structure's local basis vectors.
         This will later be called by the Crystal Suite after loading a CIF.
+        ``meta`` is an optional dict of hints for the receiving suite (e.g. ``{"relax": True}``).
         """
         self._data[name] = {
             'type': 'crystal_structure',
-            'basis': basis_vectors
+            'basis': basis_vectors,
+            'meta': dict(meta or {}),
         }
+
+    def crystal_structure_meta(self, name) -> dict:
+        item = self._data.get(name)
+        if item and item.get('type') == 'crystal_structure':
+            return dict(item.get('meta') or {})
+        return {}
 
     def pull_crystal_structure(self, name):
         """
