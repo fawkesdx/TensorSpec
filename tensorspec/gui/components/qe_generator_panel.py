@@ -41,6 +41,8 @@ from tensorspec.core.compute.qe_pipeline import (
     build_qe_pipeline_script,
 )
 from tensorspec.core.dft.qe_bands_io import group_weights, load_qe_band_run, magnetization_summary
+from tensorspec.core.dft.qe_workfunction import work_function
+from tensorspec.gui.components.charge_transfer_dialog import ChargeTransferDialog
 from tensorspec.core.workspace import global_workspace
 from tensorspec.gui.services.sshproxy_auth import refresh_sshproxy_login
 from tensorspec.gui.services.host_key_prompt import ensure_host_key_trusted
@@ -288,6 +290,7 @@ class QEBandLoadThread(QThread):
 class QEGeneratorPanel(QWidget):
     #: emitted with a dict {run, fat, spin, node_pos, node_labels, title} after a band run was parsed
     bands_run_loaded = Signal(dict)
+    workfunction_loaded = Signal(object)
 
     def __init__(self, engine_reference, parent=None):
         super().__init__(parent)
@@ -416,6 +419,35 @@ class QEGeneratorPanel(QWidget):
         qe_form.addRow("Ab-initio bands:", bands_host)
         self.combo_bands_kpath.currentIndexChanged.connect(self._sync_bands_ui)
         self.chk_bands_stage.toggled.connect(self._sync_bands_ui)
+
+        # --- Work function: pp.x plot_num=11 -> average.x (planar average of the potential) ---
+        wf_host = QWidget()
+        wf_layout = QFormLayout(wf_host)
+        wf_layout.setContentsMargins(0, 0, 0, 0)
+        self.chk_wf_stage = QCheckBox("pp.x (plot_num=11) → average.x after scf")
+        self.chk_wf_stage.setChecked(False)
+        self.chk_wf_stage.setToolTip(
+            "Writes pp.in (electrostatic potential) and avg.in (planar average along z, 600 pts,\n"
+            "3 bohr window) and runs them after scf. With assume_isolated='2D' the vacuum level is 0\n"
+            "between the slab and the cutoff plane, so WF = -E_F; otherwise the vacuum plateau is read."
+        )
+        wf_layout.addRow(self.chk_wf_stage)
+        wf_row = QHBoxLayout()
+        self.btn_read_wf = QPushButton("⚡ Read work function")
+        self.btn_read_wf.setToolTip("Parse avg.dat + scf.out from the output directory; plots V(z) on the canvas.")
+        self.btn_read_wf.clicked.connect(self.read_work_function)
+        wf_row.addWidget(self.btn_read_wf)
+        self.btn_charge_transfer = QPushButton("Charge transfer…")
+        self.btn_charge_transfer.setToolTip(
+            "Two-sheet estimate: dWF = ħv_F√(πn) or n/D(E_F) per sheet + e n d/(ε0 εr)."
+        )
+        self.btn_charge_transfer.clicked.connect(self.open_charge_transfer)
+        wf_row.addWidget(self.btn_charge_transfer)
+        self.lbl_wf_result = QLabel("—")
+        wf_row.addWidget(self.lbl_wf_result, 1)
+        wf_layout.addRow("Result:", wf_row)
+        qe_form.addRow("Work function:", wf_host)
+        self._last_wf = None
 
         kmesh_layout = QHBoxLayout()
         self.spin_kx = QSpinBox(); self.spin_kx.setRange(1, 20); self.spin_kx.setValue(6)
@@ -1215,7 +1247,7 @@ class QEGeneratorPanel(QWidget):
             scf=True,
             bands=self.chk_bands_stage.isChecked(),
             wannier=self.chk_wannier_stage.isChecked(),
-            workfunction=getattr(self, "chk_wf_stage", None) is not None and self.chk_wf_stage.isChecked(),
+            workfunction=self.chk_wf_stage.isChecked(),
         )
 
     def _build_pipeline_script(
@@ -1335,6 +1367,30 @@ class QEGeneratorPanel(QWidget):
             + magnetization_summary(run.get("magnetization") or {})
             + ("\n\nspin-z (lsigma) found." if run.get("sigma_z") is not None else ""),
         )
+
+    def read_work_function(self):
+        out_dir = self.line_outdir.text().strip() or "./qe_workspace"
+        slab_range = None
+        struct = self.engine.crystal_structure
+        if struct is not None and len(struct):
+            zs = [float(site.frac_coords[2]) % 1.0 for site in struct]
+            slab_range = (min(zs), max(zs))
+        try:
+            wf = work_function(out_dir, slab_range=slab_range)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Work function", f"Could not read the work function:\n{exc}")
+            return
+        self._last_wf = wf
+        self.lbl_wf_result.setText(f"WF = {wf.work_function_ev:.3f} eV (E_F {wf.fermi_ev:.3f}, vac {wf.vacuum_ev:.3f})")
+        self.workfunction_loaded.emit(
+            {"wf": wf, "title": f"V(z) — {os.path.basename(os.path.normpath(out_dir))}"}
+        )
+        QMessageBox.information(self, "Work function", wf.summary())
+
+    def open_charge_transfer(self):
+        wf_a = self._last_wf.work_function_ev if self._last_wf is not None else 4.24
+        dlg = ChargeTransferDialog(wf_a=wf_a, wf_b=wf_a, parent=self)
+        dlg.exec()
 
     def _band_nodes(self, run) -> tuple[list, list]:
         """High-symmetry tick positions from the bands.in nodes when it is available."""
@@ -1511,7 +1567,7 @@ class QEGeneratorPanel(QWidget):
                 )
                 qe_gen.write_bandsx_input(out_dir, lsigma=self.chk_bands_lsigma.isChecked())
                 qe_gen.write_projwfc_input(out_dir)
-            if getattr(self, "chk_wf_stage", None) is not None and self.chk_wf_stage.isChecked():
+            if self.chk_wf_stage.isChecked():
                 qe_gen.write_pp_potential_input(out_dir)
                 qe_gen.write_average_input(out_dir)
 

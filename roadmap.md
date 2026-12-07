@@ -46,6 +46,7 @@ Grand App
 		- [ ] Define which termination to stop at so we know which band belongs to the surface.
 		-	[ ] Toggle for Wannier90 Hybridization (Atomic Projections vs. Maximally Localized).
 		- [x] Ab-Initio Band Structure Plotter: pipeline stages `bands` → `bands.x` → `projwfc.x` (restartable: a stage whose output has `JOB DONE` is skipped; `core/compute/qe_pipeline.py`), parsers for `bands.x` `.gnu`/`filband`, `lsigma` spin files, `scf.out` Fermi level + magnetic moments, streaming `atomic_proj.xml(.gz)` and `filproj` (`core/dft/qe_bands_io.py`); plot E−E_F vs |k| with fat bands by element / l / atom / layer and spin-z colouring (`plotting/backends/qe_bands_matplotlib.py`, DFT suite canvas, pushable to ARPES overlay).
+		- [x] Work function + charge transfer (`core/dft/qe_workfunction.py`, QE panel): optional `pp.x plot_num=11` → `average.x` stage, vacuum level read between slab and cutoff plane for `assume_isolated='2D'` (plateau otherwise), V(z) drawn on the DFT canvas, two-sheet charge-transfer solver dWF = ħv_F√(πn) / n·D(E_F)⁻¹ + e n d/(ε0 εr) with interlayer field (validation: graphene 4.24 eV, ML WTe2 4.41 eV).
 		- [ ] Ab-initio Relaxation Pipeline: Support for structural optimization (`relax` and `vc-relax`) input generation and execution inside the Quantum ESPRESSO runner.
 - ARPES Suite
 	- [x] Standalone Kinematics Engine: Convert experimental angles/energies to k_parallel and k_z

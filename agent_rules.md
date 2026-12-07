@@ -45,6 +45,7 @@ tensorspec/
 │   │   ├── qe_options.py     # 2D cutoff, DFT+U (HUBBARD card), gate doping, UPF helpers (labels, z_valence, cutoff hints)
 │   │   ├── qe_bands_io.py    # bands.x / projwfc.x / atomic_proj.xml / scf.out parsers + fat-band grouping (no Qt)
 │   │   ├── sync_after_relax.py  # regenerate inputs from the relaxed CIF (run inside the pipeline script)
+│   │   ├── qe_workfunction.py  # avg.dat / vacuum level / work function + two-sheet charge-transfer solver
 │   │   └── data/pseudo_hints.json  # cutoff hints for UPFs without an in-file hint
 │   ├── compute/              # Remote / local runner plumbing (no Qt)
 │   │   ├── qe_pipeline.py    # Restartable QE run-script builder (relax/scf/bands/projwfc/pp/wannier stages)
@@ -85,7 +86,7 @@ tensorspec/
 │   │   ├── matplotlib_engine.py # Safe CPU rendering for 1D lines & static 2D maps (+ draw_cut_with_tracks / draw_line_fit)
 │   │   ├── pyvista_engine.py    # Fast GPU rendering for 3D crystal structures & volumes
 │   │   ├── pyqtgraph_engine.py  # High-speed real-time 2D image rendering (optional)
-│   │   ├── qe_bands_matplotlib.py      # Ab-initio band plot (fat bands, spin-z, high-symmetry ticks)
+│   │   ├── qe_bands_matplotlib.py      # Ab-initio band plot (fat bands, spin-z, ticks) + planar potential V(z)
 │   │   ├── raman_matplotlib_engine.py  # Raman figure style + shared map helpers
 │   │   └── raman_views/         # One renderer module per Raman tab
 │   ├── viewers/               # Reusable Qt widgets for suites to embed (where present)
@@ -101,7 +102,7 @@ tensorspec/
     ├── components/           # Reusable, isolated UI panels
     │   ├── __init__.py
     │   ├── crystal_panel.py      # Crystal View tab body: Structure | Camera | Export sub-tabs
-    │   ├── dft_panels.py / qe_generator_panel.py / sprkkr_panels.py
+    │   ├── dft_panels.py / qe_generator_panel.py / sprkkr_panels.py / charge_transfer_dialog.py
     │   ├── arpes_panel.py
     │   ├── arpes_tabs/            # peakfit_explorer_panel.py (ARPES suite tab 3: Peak-fit Explorer)
     │   ├── peem_panel.py / xas_panel.py  # PEEM: Load/Pair/Drift/BG/Map(PCD·PLD)/Sum Rule; Frame=DataViewer

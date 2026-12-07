@@ -16,7 +16,7 @@ from tensorspec.core.workspace import global_workspace
 # Import the isolated UI components
 from tensorspec.gui.components.dft_panels import TightBindingPanel
 from tensorspec.gui.components.qe_generator_panel import QEGeneratorPanel
-from tensorspec.plotting.backends.qe_bands_matplotlib import draw_qe_bands
+from tensorspec.plotting.backends.qe_bands_matplotlib import draw_planar_potential, draw_qe_bands
 from tensorspec.gui.components.sprkkr_panels import SPRKKRDftPanel
 from tensorspec.core.dft.tb_remote_client import (
     TBCancelled,
@@ -227,6 +227,7 @@ class DFTSuite(QWidget):
         self.engine_stack = QStackedWidget()
         self.qe_panel = QEGeneratorPanel(self.engine)
         self.qe_panel.bands_run_loaded.connect(self.plot_qe_band_run)
+        self.qe_panel.workfunction_loaded.connect(self.plot_qe_planar_potential)
         self.engine_stack.addWidget(self.qe_panel)
         self.sprkkr_panel = SPRKKRDftPanel(self.engine)
         self.engine_stack.addWidget(self.sprkkr_panel)
@@ -1481,6 +1482,13 @@ class DFTSuite(QWidget):
             "qe_fat_bands": payload.get("fat"),
         }
         self._stash_qe_bands_for_push(run["k_dist"], run["E"], fermi, None)
+
+    def plot_qe_planar_potential(self, payload: dict):
+        """Draw the planar-averaged potential (work function readout) on the canvas."""
+        self.figure.clear()
+        self.ax = self.figure.add_subplot(111)
+        draw_planar_potential(self.ax, payload["wf"], title=payload.get("title"))
+        self.canvas.draw()
 
     def load_qe_xml_bands(self):
         """Loads and overlays raw Quantum ESPRESSO bands onto the current plot."""

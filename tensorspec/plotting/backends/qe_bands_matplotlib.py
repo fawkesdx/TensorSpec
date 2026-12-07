@@ -84,3 +84,27 @@ def draw_qe_bands(
     if len(handles) > 1 or fat:
         ax.legend(loc="upper right", frameon=False, fontsize=8, markerscale=1.0)
     return handles
+
+
+def draw_planar_potential(ax, wf, *, title: str | None = None):
+    """Planar-averaged electrostatic potential vs z from a ``WorkFunctionResult`` (or a dict
+    with the same keys): raw and macroscopic averages, E_F and the vacuum level, with the
+    work function in the legend."""
+    g = (lambda k: getattr(wf, k)) if not isinstance(wf, dict) else wf.__getitem__
+    z = np.asarray(g("z_ang"), float)
+    ax.plot(z, np.asarray(g("v_ev"), float), color="0.3", linewidth=0.8, label="planar average")
+    ax.plot(z, np.asarray(g("v_macro_ev"), float), color="#1f77b4", linewidth=1.4, label="macroscopic average")
+    ef = float(g("fermi_ev"))
+    vac = float(g("vacuum_ev"))
+    ax.axhline(ef, color="#d62728", linestyle="--", linewidth=1, label=f"E_F = {ef:.3f} eV")
+    ax.axhline(vac, color="#2ca02c", linestyle=":", linewidth=1, label=f"vacuum = {vac:.3f} eV")
+    ax.annotate(
+        f"WF = {vac - ef:.3f} eV", xy=(float(z[len(z) // 2]), 0.5 * (ef + vac)),
+        ha="center", va="center", fontsize=9, bbox=dict(boxstyle="round", fc="white", ec="0.6"),
+    )
+    ax.set_xlabel("z (Å)")
+    ax.set_ylabel("V (eV)")
+    ax.set_xlim(float(z.min()), float(z.max()))
+    if title:
+        ax.set_title(title)
+    ax.legend(loc="best", frameon=False, fontsize=8)

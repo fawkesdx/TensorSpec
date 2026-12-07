@@ -209,6 +209,7 @@ _ARPES_FETCH_EXACT = frozenset({
     "projwfc.out.gz",
     "avg.dat",
     "average.out",
+    "pp.out",
 })
 _ARPES_FETCH_SUFFIXES = (
     "_hr.dat",
