@@ -1037,8 +1037,11 @@ class QEGeneratorPanel(QWidget):
         py_bash, _ = pipeline_python_env(cluster)
         lines = ["export OMP_NUM_THREADS=1", py_bash.rstrip()]
         if use_gpu:
+            gpu_env = cp.qe_gpu_env(cluster)
+            if gpu_env:
+                lines.append(f'source "{gpu_env}"  # GPU QE build from Compute Manager')
             lines.append(f"export CUDA_VISIBLE_DEVICES={cuda_devices}")
-            lines.append("# QE GPU: pw.x must be CUDA build; MPI ranks ≈ number of GPUs")
+            lines.append("# QE GPU: pw.x must be CUDA build; one MPI rank per GPU (pw.x -nk <nGPU>)")
         return "\n".join(lines) + "\n\n"
 
     def _adapt_script_to_cluster(self, _index=None):

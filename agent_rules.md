@@ -51,6 +51,7 @@ tensorspec/
 │   ├── compute/              # Remote / local runner plumbing (no Qt)
 │   │   ├── qe_pipeline.py    # Restartable QE run-script builder (relax/scf/bands/projwfc/pp/wannier stages)
 │   │   ├── cluster_paths.py  # Cluster path templates + fetch filters
+│   │   ├── qe_gpu_build.py   # User-space CUDA build of QE (HPC SDK + configure + make + GPU-vs-CPU check) as bash
 │   │   └── ssh_manager.py / job_dispatcher.py / remote_worker.py / cluster_live_monitor.py  # remote runner
 │   ├── arpes_engine.py       # MAIN ROUTER: Routes calculation to three_step.py or one_step/
 │   ├── arpes/                # Nested folder for separated physics engines

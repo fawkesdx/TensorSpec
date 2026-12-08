@@ -25,6 +25,7 @@ Cluster JSON (optional ``paths`` block — omit for LBL-style defaults):
         "nodes": 1
       },
       "qe_module": "espresso/7.5-libxc-7.0.0-cpu",
+      (paths may also hold "qe_gpu_root" / "qe_gpu_env" of a GPU QE build)
       "ssh_key": "~/.ssh/cluster_key",
       "trust_new_host_key": false
     }
@@ -293,6 +294,16 @@ def slurm_nodes(cluster: Mapping[str, Any]) -> int:
     if legacy:
         return max(1, int(legacy))
     return 1
+
+
+def qe_gpu_root(cluster: Mapping[str, Any]) -> str:
+    """Install root of the user-space GPU QE build (paths.qe_gpu_root, default <heavy_root>/opt)."""
+    return _lookup(cluster, "qe_gpu_root") or f"{heavy_root(cluster)}/opt"
+
+
+def qe_gpu_env(cluster: Optional[Mapping[str, Any]]) -> str:
+    """Env file of a finished GPU QE build (paths.qe_gpu_env, set by the compute panel), or ""."""
+    return (_lookup(cluster, "qe_gpu_env") or "") if cluster else ""
 
 
 def qe_module(cluster: Mapping[str, Any]) -> str:

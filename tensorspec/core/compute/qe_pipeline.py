@@ -12,7 +12,7 @@ The MPI launcher prefix is adapted afterwards by ``cluster_paths.adapt_pipeline_
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 
 @dataclass
@@ -77,6 +77,9 @@ def build_qe_pipeline_script(
 ) -> str:
     """Return the run script text. ``env_header`` is the bash export block (ignored on Windows,
     where ``py_env_ps`` lines in ``cmds.extra_env['ps']`` are used instead)."""
+    if use_gpu and cmds.pw_ranks > 1:
+        # GPU pw.x: one MPI rank per GPU, each its own k-point pool
+        cmds = replace(cmds, pw_exec=f"{cmds.pw_exec} -nk {cmds.pw_ranks}")
     if windows:
         return _build_powershell(kmesh, cmds, stages, cuda_devices, use_gpu)
     return _build_bash(kmesh, cmds, stages, env_header)

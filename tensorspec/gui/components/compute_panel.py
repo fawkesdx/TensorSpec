@@ -1,7 +1,7 @@
 import os
 import json
 import time
-from PySide6.QtWidgets import (
+from PySide6.QtWidgets import (QInputDialog, 
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QComboBox,
     QPushButton, QTableWidget, QTableWidgetItem, QHeaderView, QMessageBox,
     QFormLayout, QGroupBox, QAbstractItemView, QTabWidget, QWidget, QTextEdit,
@@ -13,6 +13,7 @@ from matplotlib.figure import Figure
 
 from tensorspec.core.compute.cluster_live_monitor import fetch_cluster_snapshot
 from tensorspec.core.compute import cluster_paths as cp
+from tensorspec.core.compute import qe_gpu_build as gpub
 from tensorspec.gui.services.sshproxy_auth import refresh_sshproxy_login
 from tensorspec.gui.services.host_key_prompt import connect_cluster, ensure_host_key_trusted
 
@@ -515,6 +516,15 @@ class ComputeManagerPanel(QDialog):
         action_layout.addWidget(self.sshproxy_login_btn)
         action_layout.addWidget(self.test_btn)
         action_layout.addWidget(self.provision_btn)
+
+        self.gpu_build_btn = QPushButton("Build GPU Quantum ESPRESSO…")
+        self.gpu_build_btn.setToolTip("User-space CUDA build of pw.x / pp.x on the selected cluster "
+                                      "(NVIDIA HPC SDK + QE), detached, validated against a CPU SCF")
+        self.gpu_build_btn.clicked.connect(self.build_gpu_qe)
+        self.gpu_status_btn = QPushButton("GPU build status")
+        self.gpu_status_btn.clicked.connect(self.gpu_build_status)
+        action_layout.addWidget(self.gpu_build_btn)
+        action_layout.addWidget(self.gpu_status_btn)
         
         table_layout.addLayout(action_layout)
         table_group.setLayout(table_layout)
@@ -700,12 +710,86 @@ class ComputeManagerPanel(QDialog):
             
             if "SETUP_COMPLETE" in out:
                 cluster['provisioned'] = True
-                self._save_clusters()
+                self.save_config()
                 QMessageBox.information(self, "Setup Complete", f"✅ Cluster '{cluster['name']}' is now 100% configured for TensorSpec calculations!")
             else:
                 QMessageBox.warning(self, "Setup Notice", f"Setup executed with response:\n{out}\n{stderr.read().decode()}")
         except Exception as e:
             QMessageBox.critical(self, "Setup Error", f"Failed to auto-provision cluster:\n{str(e)}")
+
+    def _selected_cluster(self):
+        rows = self.table.selectionModel().selectedRows()
+        if not rows:
+            QMessageBox.information(self, "Info", "Please select a cluster from the table first.")
+            return None
+        return self.clusters[rows[0].row()]
+
+    def _run_remote(self, cluster, command: str, timeout: int = 60) -> str:
+        ssh = connect_cluster(self, cluster, timeout=10)
+        try:
+            _, stdout, stderr = ssh.exec_command(command, timeout=timeout)
+            return stdout.read().decode() + stderr.read().decode()
+        finally:
+            ssh.close()
+
+    def build_gpu_qe(self):
+        """Probe the GPUs, show the plan and NVIDIA's license, then start the detached build."""
+        cluster = self._selected_cluster()
+        if cluster is None:
+            return
+        root = cp.qe_gpu_root(cluster)
+        try:
+            plan = gpub.build_plan(gpub.parse_probe(self._run_remote(cluster, gpub.probe_command(root))))
+        except Exception as e:
+            QMessageBox.critical(self, "GPU build", f"Could not probe '{cluster['name']}':\n{e}")
+            return
+        if plan["problems"]:
+            QMessageBox.warning(self, "GPU build", "Cannot build on this host:\n- " + "\n- ".join(plan["problems"]))
+            return
+        test_dir, ok = QInputDialog.getText(
+            self, "GPU build: validation run",
+            "Remote folder of a finished CPU SCF (scf.in, scf.out, pseudo/) to compare total energies.\n"
+            "Leave empty to skip the validation.")
+        if not ok:
+            return
+        msg = (f"Host: {cluster['name']}  ({plan['n_gpus']} GPU(s), --with-cuda-cc={plan['cc']})\n"
+               f"Installs NVIDIA HPC SDK {plan['nvhpc']} (CUDA {plan['cuda']}) and Quantum ESPRESSO {plan['qe']} "
+               f"under {root} (about 30 GB, 1-2 h, runs detached).\n\n"
+               f"The silent HPC SDK install accepts NVIDIA's HPC SDK license:\n{gpub.LICENSE_URL}\n\n"
+               "Do you accept the license and start the build?")
+        if QMessageBox.question(self, "GPU build: NVIDIA license", msg, QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        script = gpub.build_script(root=root, cc=plan["cc"], test_dir=test_dir.strip())
+        try:
+            out = self._run_remote(cluster, gpub.launch_command(root, script))
+        except Exception as e:
+            QMessageBox.critical(self, "GPU build", f"Could not start the build:\n{e}")
+            return
+        if "STARTED" not in out:
+            QMessageBox.warning(self, "GPU build", f"Unexpected answer:\n{out}")
+            return
+        cluster.setdefault("paths", {})["qe_gpu_root"] = root
+        self.save_config()
+        QMessageBox.information(self, "GPU build", "Build started. Follow it with 'GPU build status'.")
+
+    def gpu_build_status(self):
+        """Show the build's step and log; a finished build is recorded in the cluster profile."""
+        cluster = self._selected_cluster()
+        if cluster is None:
+            return
+        root = cp.qe_gpu_root(cluster)
+        try:
+            st = gpub.parse_status(self._run_remote(cluster, gpub.status_command(root), timeout=30))
+        except Exception as e:
+            QMessageBox.critical(self, "GPU build", f"Could not read the status:\n{e}")
+            return
+        note = ""
+        if st["done"]:
+            cluster.setdefault("paths", {})["qe_gpu_env"] = gpub.env_file(root)
+            self.save_config()
+            note = (f"\n\nRecorded {gpub.env_file(root)}: the QE panel's GPU backend sources it."
+                    + ("" if st["validated"] else "\nNot validated against a CPU run."))
+        QMessageBox.information(self, "GPU build status", f"{st['status']}{note}\n\n{st['log'][-2500:]}")
 
     def refresh_cluster_status(self):
         cluster_name = self.combo_cluster_status.currentText()
